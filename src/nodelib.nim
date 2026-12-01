@@ -1,12 +1,15 @@
-## Self-contained 5-module Logos Core node configuration, policy, ordering,
-## W3-S preparation, and fingerprint builder for `lcn-node` and `lcn-keygen`.
+## Self-contained 7-module Logos Core node configuration, policy, ordering,
+## W3-S preparation, state-transfer, and fingerprint builder for `lcn-node`,
+## `lcn-keygen`, and `lcn-pack`.
 ##
 ## Modules hosted under one `logosd` (all `hosted_dynamic`, `placement: "process"`):
-##   1. `storage`    (`storage_module`)    + implements `lcn.storage_fetch`
-##   2. `lez_rln`    (`lez_rln_module`)    offline operator binding (127.0.0.1:9)
-##   3. `rln`        (`rln_module`)        offline devnet registry, route -> `lez_rln`
-##   4. `delivery`   (`delivery_module`)   loopback Waku/Messaging, route -> `rln`
-##   5. `blockchain` (`blockchain_module`) standalone devnet on loopback (v2 + extends v1)
+##   1. `storage`          (`storage_module`)                       + implements `lcn.storage_fetch`, `lcn.metrics_source`
+##   2. `lez_rln`          (`lez_rln_module`)                       offline devnet or Testnet v0.4 LEZ sequencer
+##   3. `rln`              (`rln_module`)                           route -> `lez_rln`
+##   4. `membership_alloc` (`membership_allocation_client_module`)  sponsored RLN membership allocation client
+##   5. `delivery`         (`delivery_module`)                      route -> `rln`, implements `lcn.metrics_source`
+##   6. `blockchain`       (`blockchain_module`)                    v2 + extends v1 + implements `lcn.metrics_source`
+##   7. `openmetrics`      (`openmetrics_module`)                   127.0.0.1 HTTP /health & /metrics, least-privilege `lcn.metrics_source` -> {blockchain, storage, delivery}
 ##
 ## Every library BLAKE3-256 digest, contract root, and configuration declaration is
 ## computed from the packaged Nix artifacts at runtime; nothing is hard-coded.
@@ -30,24 +33,77 @@ const
   LezRlnInstance* = "lez_rln"
   RlnModule* = "rln_module"
   RlnInstance* = "rln"
+  MembershipAllocModule* = "membership_allocation_client_module"
+  MembershipAllocInstance* = "membership_alloc"
   DeliveryModule* = "delivery_module"
   DeliveryInstance* = "delivery"
   BlockchainModule* = "blockchain_module"
   BlockchainInstance* = "blockchain"
+  OpenmetricsModule* = "openmetrics_module"
+  OpenmetricsInstance* = "openmetrics"
   CliInstance* = "lcn_call"
 
   LoopbackHost* = "127.0.0.1"
+  WildcardHost* = "0.0.0.0"
   OfflineNtp* = "127.0.0.1:9"
+  TestnetNtp* = "pool.ntp.org:123"
   OfflineSequencerUrl* = "http://127.0.0.1:9/"
+  TestnetSequencerUrl* = "https://testnet.lez.logos.co/"
+
   DevnetRlnRegistryId* =
     "logos:devnet:0000000000000000000000000000000000000000000000000000000000000001"
   DevnetRlnIdentifier* = "logos-devnet-rln"
 
+  TestnetRlnRegistryId* =
+    "logos:testnet:fd322d32a46ddf57eece9db8d68e9b722262d1f770760fca63b8cb9e7775b971"
+  TestnetRlnRelayId* =
+    "726c6e2f77616b752d726c6e2d72656c61792f76322e302e3000000000000000"
+  TestnetRlnMixId* =
+    "6d69782d726c6e2d7370616d2d70726f74656374696f6e2f7631000000000000"
+
+  TestnetBlockchainPort* = 3000'u16
+  TestnetBlendPort* = 3400'u16
+  TestnetDeliveryDiscv5Port* = 9000'u16
+  TestnetDeliveryTcpPort* = 30303'u16
+  TestnetStoragePort* = 8070'u16
+  TestnetMetricsPort* = 9464'u16
+
   StopDeadlineMs* = 15_000
   PrepareDeadlineMs* = 15_000
+  OpenmetricsPrepareDeadlineMs* = 5_000
   PrepareGraceMs* = 20_000
   ShutdownGraceMs* = 20_000
   WriteStallMs* = 10_000
+
+type
+  NetworkProfile* = enum
+    npDevnet
+    npTestnet04
+
+  InstanceNames* = object
+    storage*: string
+    lezRln*: string
+    rln*: string
+    membershipAlloc*: string
+    delivery*: string
+    blockchain*: string
+    openmetrics*: string
+
+proc defaultInstanceNames*(): InstanceNames =
+  InstanceNames(
+    storage: StorageInstance,
+    lezRln: LezRlnInstance,
+    rln: RlnInstance,
+    membershipAlloc: MembershipAllocInstance,
+    delivery: DeliveryInstance,
+    blockchain: BlockchainInstance,
+    openmetrics: OpenmetricsInstance,
+  )
+
+proc networkName*(n: NetworkProfile): string =
+  case n
+  of npDevnet: "devnet"
+  of npTestnet04: "testnet-0.4"
 
 var dieName* = "lcn-node"
 
@@ -57,6 +113,24 @@ proc die*(msg: string) {.noreturn.} =
   except IOError:
     discard
   quit(1)
+
+proc parseNetwork*(s: string): NetworkProfile =
+  case s
+  of "devnet": npDevnet
+  of "testnet-0.4": npTestnet04
+  else: die("unknown --network '" & s & "' (expected devnet or testnet-0.4)")
+
+proc nextGeneration*(base, current: string): string =
+  ## Advances an instance name to its next generation (`foo` -> `foo_g2` -> `foo_g3`).
+  let prefix = base & "_g"
+  if current.startsWith(prefix):
+    try:
+      let g = parseInt(current[prefix.len .. ^1])
+      if g >= 2:
+        return prefix & $(g + 1)
+    except ValueError:
+      discard
+  prefix & "2"
 
 proc hexOf*(b: openArray[byte]): string =
   for x in b:
@@ -130,12 +204,15 @@ proc mapField(v: CborValue, key: string): CborValue =
       return e.value
   nil
 
-proc blockchainRoots*(shareDir: string): (seq[byte], seq[byte]) =
+proc blockchainRoots*(
+    shareDir: string, metricsSourceCddl: string
+): (seq[byte], seq[byte]) =
   ## Returns `(v2PrimaryRoot, v1ExtendedRoot)` for `blockchain_module`, verifying
   ## that `blockchain_module.cddl` agrees with `blockchain_module.lcnbd`.
   let cddlPath = shareDir / "blockchain_module.cddl"
   let descPath = shareDir / "blockchain_module.lcnbd"
-  let v2FromCddl = rootOf(cddlPath)
+  let metricsDoc = readFile(metricsSourceCddl)
+  let v2FromCddl = rootOf(cddlPath, [metricsDoc])
   let raw = readBytes(descPath)
   let desc = decodeCbor(raw).valueOr:
     die(descPath & ": invalid CBOR: " & $error)
@@ -192,51 +269,91 @@ proc blockchainDeclaration*(configCddlPath: string): seq[byte] =
     die("blockchain configuration declaration does not encode")
 
 proc blockchainConfigCbor*(
-    deploymentPath: string, port, blendPort: uint16, logLevel = "info"
+    deploymentPath: string,
+    port, blendPort: uint16,
+    logLevel = "info",
+    network = npDevnet,
 ): seq[byte] =
-  ## Offline loopback single-node devnet config for `blockchain_module`,
-  ## pinned to `deploymentPath` by its SHA-256 digest (G441).
+  ## Config for `blockchain_module`.
+  ## - `npDevnet`: offline loopback single-node devnet pinned to `deploymentPath` by SHA-256 (G441).
+  ## - `npTestnet04`: Testnet v0.4 public QUIC (3000) + Blend (3400), `"built-in"` or `--genesis` file.
   if port == 0 or blendPort == 0 or port == blendPort:
     die("blockchain swarm and blend ports must be non-zero and distinct")
-  let sha = sha256File(deploymentPath)
-  let extAddr = "/ip4/" & LoopbackHost & "/udp/" & $port & "/quic-v1"
-  doAssert LoopbackHost == "127.0.0.1"
-  doAssert extAddr.startsWith("/ip4/127.0.0.1/")
-  doAssert OfflineNtp == "127.0.0.1:9"
-  let v = cborMap(
-    (
-      cbor"deployment",
-      cborMap((cbor"file", cbor(deploymentPath)), (cbor"sha256", cbor(sha))),
-    ),
-    (
-      cbor"network",
+
+  let deploymentVal =
+    if deploymentPath.len > 0:
       cborMap(
-        (cbor"listen_host", cbor(LoopbackHost)),
-        (cbor"port", cbor(uint64(port))),
-        (cbor"nat", cbor"static"),
-        (cbor"external_address", cbor(extAddr)),
+        (cbor"file", cbor(deploymentPath)),
+        (cbor"sha256", cbor(sha256File(deploymentPath))),
+      )
+    else:
+      cbor"built-in"
+
+  case network
+  of npDevnet:
+    let extAddr = "/ip4/" & LoopbackHost & "/udp/" & $port & "/quic-v1"
+    doAssert LoopbackHost == "127.0.0.1"
+    doAssert extAddr.startsWith("/ip4/127.0.0.1/")
+    doAssert OfflineNtp == "127.0.0.1:9"
+    let v = cborMap(
+      (cbor"deployment", deploymentVal),
+      (
+        cbor"network",
+        cborMap(
+          (cbor"listen_host", cbor(LoopbackHost)),
+          (cbor"port", cbor(uint64(port))),
+          (cbor"nat", cbor"static"),
+          (cbor"external_address", cbor(extAddr)),
+        ),
       ),
-    ),
-    (cbor"blend", cborMap((cbor"port", cbor(uint64(blendPort))))),
-    (
-      cbor"time",
-      cborMap(
-        (cbor"ntp_server", cbor(OfflineNtp)),
-        (cbor"update_interval", cbor(3600'u64)),
+      (cbor"blend", cborMap((cbor"port", cbor(uint64(blendPort))))),
+      (
+        cbor"time",
+        cborMap(
+          (cbor"ntp_server", cbor(OfflineNtp)),
+          (cbor"update_interval", cbor(3600'u64)),
+        ),
       ),
-    ),
-    (cbor"cryptarchia", cborMap((cbor"prolonged_bootstrap_period", cbor(5'u64)))),
-    (cbor"log", cborMap((cbor"level", cbor(logLevel)))),
-  )
-  encodeCbor(v)
+      (cbor"cryptarchia", cborMap((cbor"prolonged_bootstrap_period", cbor(5'u64)))),
+      (cbor"metrics", cborMap((cbor"open_metrics", cbor(true)))),
+      (cbor"log", cborMap((cbor"level", cbor(logLevel)))),
+    )
+    encodeCbor(v)
+  of npTestnet04:
+    let v = cborMap(
+      (cbor"deployment", deploymentVal),
+      (
+        cbor"network",
+        cborMap(
+          (cbor"listen_host", cbor(WildcardHost)),
+          (cbor"port", cbor(uint64(port))),
+          (cbor"nat", cbor"traversal"),
+        ),
+      ),
+      (cbor"blend", cborMap((cbor"port", cbor(uint64(blendPort))))),
+      (cbor"time", cborMap((cbor"ntp_server", cbor(TestnetNtp)))),
+      (cbor"metrics", cborMap((cbor"open_metrics", cbor(true)))),
+      (cbor"log", cborMap((cbor"level", cbor(logLevel)))),
+    )
+    encodeCbor(v)
 
 proc storageConfigCbor*(
-    bootstrap: openArray[string] = [], importRoots: openArray[string] = []
+    bootstrap: openArray[string] = [],
+    importRoots: openArray[string] = [],
+    network = npDevnet,
 ): seq[byte] =
-  var netEntries = @[
-    (cbor"listen_ip", cbor(LoopbackHost)),
-    (cbor"nat", cborMap((cbor"extip", cbor(LoopbackHost)))),
-  ]
+  var netEntries: seq[(CborValue, CborValue)]
+  case network
+  of npDevnet:
+    netEntries = @[
+      (cbor"listen_ip", cbor(LoopbackHost)),
+      (cbor"nat", cborMap((cbor"extip", cbor(LoopbackHost)))),
+    ]
+  of npTestnet04:
+    netEntries = @[
+      (cbor"listen_ip", cbor(WildcardHost)),
+      (cbor"listen_port", cbor(uint64(TestnetStoragePort))),
+    ]
   if bootstrap.len > 0:
     var bs: seq[CborValue]
     for spr in bootstrap:
@@ -255,24 +372,39 @@ proc storageConfigCbor*(
     )
   encodeCbor(cborMap(topEntries))
 
-proc lezRlnConfigCbor*(logLevel = "info"): seq[byte] =
-  ## Offline operator binding: `network` is omitted so `Binding::Operator`
-  ## answers `accepted: true` locally and never contacts testnet.lez.logos.co.
-  encodeCbor(
-    cborMap(
-      (cbor"sequencer_url", cbor(OfflineSequencerUrl)),
-      (cbor"log", cborMap((cbor"level", cbor(logLevel)))),
+proc lezRlnConfigCbor*(logLevel = "info", network = npDevnet): seq[byte] =
+  ## - `npDevnet`: offline operator binding (`network` omitted so `Binding::Operator`
+  ##   answers `accepted: true` locally and never contacts testnet.lez.logos.co).
+  ## - `npTestnet04`: LEZ testnet sequencer with `"network": "testnet"`.
+  case network
+  of npDevnet:
+    encodeCbor(
+      cborMap(
+        (cbor"sequencer_url", cbor(OfflineSequencerUrl)),
+        (cbor"log", cborMap((cbor"level", cbor(logLevel)))),
+      )
     )
-  )
+  of npTestnet04:
+    encodeCbor(
+      cborMap(
+        (cbor"sequencer_url", cbor(TestnetSequencerUrl)),
+        (cbor"network", cbor"testnet"),
+        (cbor"log", cborMap((cbor"level", cbor(logLevel)))),
+      )
+    )
 
-proc rlnConfigCbor*(): seq[byte] =
+proc rlnConfigCbor*(network = npDevnet): seq[byte] =
+  let regId =
+    case network
+    of npDevnet: DevnetRlnRegistryId
+    of npTestnet04: TestnetRlnRegistryId
   encodeCbor(
     cborMap(
       (cbor"epoch_size_sec", cbor(10'u64)),
       (cbor"max_epoch_gap", cbor(1'u64)),
       (
         cbor"registries",
-        cborArray(cborMap((cbor"registry_id", cbor(DevnetRlnRegistryId)))),
+        cborArray(cborMap((cbor"registry_id", cbor(regId)))),
       ),
       (cbor"rate_limit", cbor(20'u64)),
       (cbor"provision", cbor(false)),
@@ -280,28 +412,63 @@ proc rlnConfigCbor*(): seq[byte] =
     )
   )
 
-proc deliveryConfigCbor*(): seq[byte] =
-  encodeCbor(
-    cborMap(
-      (cbor"listen_ip", cbor(LoopbackHost)),
-      (cbor"tcp_port", cbor(0'u64)),
-      (cbor"quic", cbor(true)),
-      (cbor"discv5", cbor(false)),
-      (cbor"discovery", cbor"none"),
-      (cbor"mix", cbor(false)),
-      (cbor"dns_name_servers", cborArray(cbor(LoopbackHost))),
-      (
-        cbor"rln",
-        cborMap(
-          (cbor"registry_id", cbor(DevnetRlnRegistryId)),
-          (cbor"rln_identifier", cbor(DevnetRlnIdentifier)),
-          (cbor"epoch_size_sec", cbor(10'u64)),
-          (cbor"max_epoch_gap", cbor(1'u64)),
+proc membershipAllocConfigCbor*(logLevel = "info"): seq[byte] =
+  encodeCbor(cborMap((cbor"log_level", cbor(logLevel))))
+
+proc deliveryConfigCbor*(network = npDevnet): seq[byte] =
+  case network
+  of npDevnet:
+    encodeCbor(
+      cborMap(
+        (cbor"listen_ip", cbor(LoopbackHost)),
+        (cbor"tcp_port", cbor(0'u64)),
+        (cbor"quic", cbor(true)),
+        (cbor"discv5", cbor(false)),
+        (cbor"discovery", cbor"none"),
+        (cbor"mix", cbor(false)),
+        (cbor"dns_name_servers", cborArray(cbor(LoopbackHost))),
+        (
+          cbor"rln",
+          cborMap(
+            (cbor"registry_id", cbor(DevnetRlnRegistryId)),
+            (cbor"rln_identifier", cbor(DevnetRlnIdentifier)),
+            (cbor"epoch_size_sec", cbor(10'u64)),
+            (cbor"max_epoch_gap", cbor(1'u64)),
+          ),
         ),
-      ),
-      (cbor"log_level", cbor"info"),
+        (cbor"log_level", cbor"info"),
+      )
     )
-  )
+  of npTestnet04:
+    encodeCbor(
+      cborMap(
+        (cbor"preset", cbor"logos.test"),
+        (cbor"listen_ip", cbor(WildcardHost)),
+        (cbor"tcp_port", cbor(uint64(TestnetDeliveryTcpPort))),
+        (cbor"discv5_udp_port", cbor(uint64(TestnetDeliveryDiscv5Port))),
+        (cbor"discv5", cbor(true)),
+        (cbor"quic", cbor(true)),
+        (cbor"dns_name_servers", cborArray(cbor"1.1.1.1", cbor"8.8.8.8")),
+        (
+          cbor"rln",
+          cborMap(
+            (cbor"registry_id", cbor(TestnetRlnRegistryId)),
+            (cbor"rln_identifier", cbor(TestnetRlnRelayId)),
+            (cbor"epoch_size_sec", cbor(10'u64)),
+            (cbor"max_epoch_gap", cbor(1'u64)),
+          ),
+        ),
+        (
+          cbor"mix_rln",
+          cborMap(
+            (cbor"registry_id", cbor(TestnetRlnRegistryId)),
+            (cbor"metadata_topic", cbor"/logos/1/mix-rln/proto"),
+            (cbor"rln_identifier", cbor(TestnetRlnMixId)),
+          ),
+        ),
+        (cbor"log_level", cbor"info"),
+      )
+    )
 
 proc deliveryStandaloneConfigCbor*(): seq[byte] =
   ## Loopback-only offline delivery config without RLN route requirement
@@ -319,6 +486,44 @@ proc deliveryStandaloneConfigCbor*(): seq[byte] =
     )
   )
 
+proc openmetricsConfigCbor*(
+    port: uint16,
+    withTargets = true,
+): seq[byte] =
+  ## Always binds strictly to `127.0.0.1` so `/metrics` and `/health` are never
+  ## exposed on public interfaces. Targets omit `provider` so `openmetrics_module`
+  ## discovers providers by module name over `AllRuntimeVisible`, strictly scoped
+  ## by the Capability Authority policy to `{blockchain, storage, delivery}`.
+  doAssert LoopbackHost == "127.0.0.1"
+  var targetItems: seq[CborValue] = @[]
+  if withTargets:
+    targetItems = @[
+      cborMap(
+        (cbor"name", cbor(BlockchainModule)),
+        (cbor"label", cbor"blockchain"),
+        (cbor"format", cbor"text"),
+      ),
+      cborMap(
+        (cbor"name", cbor(StorageModule)),
+        (cbor"label", cbor"storage"),
+        (cbor"format", cbor"data"),
+      ),
+      cborMap(
+        (cbor"name", cbor(DeliveryModule)),
+        (cbor"label", cbor"delivery"),
+        (cbor"format", cbor"text"),
+      ),
+    ]
+  encodeCbor(
+    cborMap(
+      (cbor"listen_host", cbor(LoopbackHost)),
+      (cbor"port", cbor(uint64(port))),
+      (cbor"auto_start", cbor(true)),
+      (cbor"scrape_timeout_ms", cbor(5000'u64)),
+      (cbor"targets", CborValue(kind: ckArray, items: targetItems)),
+    )
+  )
+
 proc artifact*(id, path: string): LcnAppArtifact =
   if not fileExists(path):
     die(path & " does not exist")
@@ -330,16 +535,20 @@ proc hosted*(a: LcnAppArtifact): LcnAppImplementation =
     arm_Process_hosted_dynamic: LcnAppImplementationARProcessHostedDynamicMap(artifact: a),
   )
 
-proc providerScope*(
-    root: seq[byte], kinds: openArray[LcnApActionKind], providerInstance = ""
+proc providerScopeInstances*(
+    root: seq[byte],
+    kinds: openArray[LcnApActionKind],
+    providerInstances: openArray[string],
 ): LcnApScope =
   var actions: seq[LcnApAction]
   for k in kinds:
     actions.add LcnApAction(kind: k)
   sortSet(actions)
   let providers =
-    if providerInstance.len > 0:
-      Opt.some(LcnApSelector(instances: Opt.some(@[providerInstance])))
+    if providerInstances.len > 0:
+      var insts = @providerInstances
+      sortSet(insts)
+      Opt.some(LcnApSelector(instances: Opt.some(insts)))
     else:
       Opt.none(LcnApSelector)
   LcnApScope(
@@ -353,6 +562,14 @@ proc providerScope*(
       providers: providers,
     ),
   )
+
+proc providerScope*(
+    root: seq[byte], kinds: openArray[LcnApActionKind], providerInstance = ""
+): LcnApScope =
+  if providerInstance.len > 0:
+    providerScopeInstances(root, kinds, [providerInstance])
+  else:
+    providerScopeInstances(root, kinds, [])
 
 proc rcScope*(methods: openArray[string]): LcnApScope =
   var decls: seq[LcnApDecl]
@@ -374,7 +591,7 @@ proc allowRule*(instance: string, scopes: openArray[LcnApScope]): LcnApRule =
     ),
   )
 
-proc factEntry(m: LcnAppModule): seq[byte] =
+proc factEntry*(m: LcnAppModule): seq[byte] =
   ## The entry the instance's retained facts come from, without `local_path`
   ## and `provisioned_configuration` (`store.nim` `factBytes`).
   var e = m
@@ -390,29 +607,38 @@ type
     storagePackage*: string
     lezRlnPackage*: string
     rlnPackage*: string
+    membershipAllocPackage*: string
     deliveryPackage*: string
     blockchainPackage*: string
+    openmetricsPackage*: string
     blockchainDeployment*: string
     storageFetchCddl*: string
+    metricsSourceCddl*: string
 
   NodeConfig* = object
     bytes*: seq[byte]
     # Contract roots
-    storagePrimary*, storageFetch*: seq[byte]
-    lezRlnPrimary*, rlnPrimary*, deliveryPrimary*: seq[byte]
-    blockchainV2*, blockchainV1*: seq[byte]
+    storagePrimary*, storageFetch*, metricsSource*: seq[byte]
+    lezRlnPrimary*, rlnPrimary*, membershipAllocPrimary*: seq[byte]
+    deliveryPrimary*, blockchainV2*, blockchainV1*, openmetricsPrimary*: seq[byte]
     # Library hashes (BLAKE3-256)
-    storageHash*, lezRlnHash*, rlnHash*, deliveryHash*, blockchainHash*: seq[byte]
+    storageHash*, lezRlnHash*, rlnHash*, membershipAllocHash*: seq[byte]
+    deliveryHash*, blockchainHash*, openmetricsHash*: seq[byte]
     # Configuration declarations
-    storageDecl*, lezRlnDecl*, rlnDecl*, deliveryDecl*, blockchainDecl*: seq[byte]
+    storageDecl*, lezRlnDecl*, rlnDecl*, membershipAllocDecl*: seq[byte]
+    deliveryDecl*, blockchainDecl*, openmetricsDecl*: seq[byte]
     # Retained-fact module entries
-    storageEntry*, lezRlnEntry*, rlnEntry*, deliveryEntry*, blockchainEntry*: seq[byte]
+    storageEntry*, lezRlnEntry*, rlnEntry*, membershipAllocEntry*: seq[byte]
+    deliveryEntry*, blockchainEntry*, openmetricsEntry*: seq[byte]
     permissions*: seq[byte]
-    # First-run port choices
-    port*, blendPort*: uint16
+    # First-run port & profile choices
+    network*: NetworkProfile
+    port*, blendPort*, metricsPort*: uint16
+    instances*: InstanceNames
     # Resolved paths
     moduleHost*: string
-    storageLib*, lezRlnLib*, rlnLib*, deliveryLib*, blockchainLib*: string
+    storageLib*, lezRlnLib*, rlnLib*, membershipAllocLib*: string
+    deliveryLib*, blockchainLib*, openmetricsLib*: string
     deployment*: string
 
 proc libPath*(pkgDir, baseName: string): string =
@@ -422,18 +648,29 @@ proc nodeConfig*(
     paths: NodePaths,
     port = freePort(),
     blendPort = freePort(),
+    metricsPort = freePort(),
     runtimeId = "assigned-by-init",
+    network = npDevnet,
+    instances = defaultInstanceNames(),
+    stateTransfers: openArray[LcnAppStateTransfer] = [],
+    genesisPath = "",
 ): NodeConfig =
   if not fileExists(paths.moduleHost):
     die(paths.moduleHost & " does not exist")
   if not fileExists(paths.storageFetchCddl):
     die(paths.storageFetchCddl & " does not exist")
+  if not fileExists(paths.metricsSourceCddl):
+    die(paths.metricsSourceCddl & " does not exist")
 
-  # Storage
-  let fetchDoc = readFile(paths.storageFetchCddl)
   let
-    storagePrimary = rootOf(paths.storagePackage / "storage_module.cddl", [fetchDoc])
+    fetchDoc = readFile(paths.storageFetchCddl)
+    metricsDoc = readFile(paths.metricsSourceCddl)
     storageFetch = rootOf(paths.storageFetchCddl)
+    metricsSource = rootOf(paths.metricsSourceCddl)
+
+  # Storage (implements lcn.storage_fetch + lcn.metrics_source)
+  let
+    storagePrimary = rootOf(paths.storagePackage / "storage_module.cddl", [fetchDoc, metricsDoc])
     storageDecl = readBytes(paths.storagePackage / "configuration-declaration.cbor")
     storageLib = libPath(paths.storagePackage, "logos_storage_module")
     storageArt = artifact(StorageModule, storageLib)
@@ -452,21 +689,48 @@ proc nodeConfig*(
     rlnLib = libPath(paths.rlnPackage, "logos_rln_module")
     rlnArt = artifact(RlnModule, rlnLib)
 
-  # Delivery
+  # Membership Allocation Client
   let
-    deliveryPrimary = rootOf(paths.deliveryPackage / "delivery_module.cddl")
+    macPrimary = rootOf(
+      paths.membershipAllocPackage / "membership_allocation_client_module.cddl"
+    )
+    macDecl = readBytes(paths.membershipAllocPackage / "configuration-declaration.cbor")
+    macLib = libPath(
+      paths.membershipAllocPackage, "logos_membership_allocation_client_module"
+    )
+    macArt = artifact(MembershipAllocModule, macLib)
+
+  # Delivery (implements lcn.metrics_source)
+  let
+    deliveryPrimary =
+      rootOf(paths.deliveryPackage / "delivery_module.cddl", [metricsDoc])
     deliveryDecl = readBytes(paths.deliveryPackage / "configuration-declaration.cbor")
     deliveryLib = libPath(paths.deliveryPackage, "logos_delivery_module")
     deliveryArt = artifact(DeliveryModule, deliveryLib)
 
-  # Blockchain
+  # Blockchain (v2 + extends v1 + implements lcn.metrics_source)
   let
     bcShare = paths.blockchainPackage / "share" / "logos-blockchain-module"
-    (bcV2, bcV1) = blockchainRoots(bcShare)
+    (bcV2, bcV1) = blockchainRoots(bcShare, paths.metricsSourceCddl)
     bcDecl = blockchainDeclaration(bcShare / "blockchain_config.cddl")
-    bcValue = blockchainConfigCbor(paths.blockchainDeployment, port, blendPort)
+    effectiveDeployment =
+      if genesisPath.len > 0:
+        genesisPath
+      elif network == npDevnet:
+        paths.blockchainDeployment
+      else:
+        ""
+    bcValue =
+      blockchainConfigCbor(effectiveDeployment, port, blendPort, network = network)
     bcLib = libPath(paths.blockchainPackage, "logos_blockchain_module")
     bcArt = artifact(BlockchainModule, bcLib)
+
+  # OpenMetrics (consumes lcn.metrics_source, serves 127.0.0.1 HTTP /health & /metrics)
+  let
+    omPrimary = rootOf(paths.openmetricsPackage / "openmetrics_module.cddl")
+    omDecl = readBytes(paths.openmetricsPackage / "configuration-declaration.cbor")
+    omLib = libPath(paths.openmetricsPackage, "logos_openmetrics_module")
+    omArt = artifact(OpenmetricsModule, omLib)
 
   var dc = defaultDaemonConfig(runtimeId)
   dc.runtime.stop_deadline_ms = Opt.some(uint32(StopDeadlineMs))
@@ -475,74 +739,105 @@ proc nodeConfig*(
   dc.transport =
     Opt.some(LcnAppTransport(write_stall_timeout_ms: Opt.some(uint32(WriteStallMs))))
 
+  var storageImplements = @[commitment(storageFetch), commitment(metricsSource)]
+  if cmpBytes(storageImplements[0].schema_root, storageImplements[1].schema_root) > 0:
+    swap(storageImplements[0], storageImplements[1])
+
   let modules = @[
     LcnAppModule(
-      instance: StorageInstance,
+      instance: instances.storage,
       module: StorageModule,
       implementation: hosted(storageArt),
       primary_contract: Opt.some(commitment(storagePrimary)),
-      implements: Opt.some(@[commitment(storageFetch)]),
+      implements: Opt.some(storageImplements),
       configuration: Opt.some(storageDecl),
-      provisioned_configuration: Opt.some(storageConfigCbor()),
-      state_assignment: Opt.some(StorageInstance),
+      provisioned_configuration: Opt.some(storageConfigCbor(network = network)),
+      state_assignment: Opt.some(instances.storage),
     ),
     LcnAppModule(
-      instance: LezRlnInstance,
+      instance: instances.lezRln,
       module: LezRlnModule,
       implementation: hosted(lezRlnArt),
       primary_contract: Opt.some(commitment(lezRlnPrimary)),
       configuration: Opt.some(lezRlnDecl),
-      provisioned_configuration: Opt.some(lezRlnConfigCbor()),
-      state_assignment: Opt.some(LezRlnInstance),
+      provisioned_configuration: Opt.some(lezRlnConfigCbor(network = network)),
+      state_assignment: Opt.some(instances.lezRln),
     ),
     LcnAppModule(
-      instance: RlnInstance,
+      instance: instances.rln,
       module: RlnModule,
       implementation: hosted(rlnArt),
       primary_contract: Opt.some(commitment(rlnPrimary)),
       configuration: Opt.some(rlnDecl),
-      provisioned_configuration: Opt.some(rlnConfigCbor()),
-      state_assignment: Opt.some(RlnInstance),
+      provisioned_configuration: Opt.some(rlnConfigCbor(network = network)),
+      state_assignment: Opt.some(instances.rln),
     ),
     LcnAppModule(
-      instance: DeliveryInstance,
+      instance: instances.membershipAlloc,
+      module: MembershipAllocModule,
+      implementation: hosted(macArt),
+      primary_contract: Opt.some(commitment(macPrimary)),
+      configuration: Opt.some(macDecl),
+      provisioned_configuration: Opt.some(membershipAllocConfigCbor()),
+      state_assignment: Opt.some(instances.membershipAlloc),
+    ),
+    LcnAppModule(
+      instance: instances.delivery,
       module: DeliveryModule,
       implementation: hosted(deliveryArt),
       primary_contract: Opt.some(commitment(deliveryPrimary)),
+      implements: Opt.some(@[commitment(metricsSource)]),
       configuration: Opt.some(deliveryDecl),
-      provisioned_configuration: Opt.some(deliveryConfigCbor()),
-      state_assignment: Opt.some(DeliveryInstance),
+      provisioned_configuration: Opt.some(deliveryConfigCbor(network = network)),
+      state_assignment: Opt.some(instances.delivery),
     ),
     LcnAppModule(
-      instance: BlockchainInstance,
+      instance: instances.blockchain,
       module: BlockchainModule,
       implementation: hosted(bcArt),
       primary_contract: Opt.some(commitment(bcV2)),
       extends: Opt.some(@[commitment(bcV1)]),
+      implements: Opt.some(@[commitment(metricsSource)]),
       configuration: Opt.some(bcDecl),
       provisioned_configuration: Opt.some(bcValue),
-      state_assignment: Opt.some(BlockchainInstance),
+      state_assignment: Opt.some(instances.blockchain),
+    ),
+    LcnAppModule(
+      instance: instances.openmetrics,
+      module: OpenmetricsModule,
+      implementation: hosted(omArt),
+      primary_contract: Opt.some(commitment(omPrimary)),
+      configuration: Opt.some(omDecl),
+      provisioned_configuration: Opt.some(openmetricsConfigCbor(metricsPort)),
+      state_assignment: Opt.some(instances.openmetrics),
     ),
   ]
   dc.modules = Opt.some(modules)
 
-  # Ordering: lez_rln before rln, rln before delivery.
+  if stateTransfers.len > 0:
+    dc.state_transfers = Opt.some(@stateTransfers)
+
+  # Ordering: true startup prerequisites (`lez_rln -> rln -> delivery`).
+  # `openmetrics` scrapes lazily on demand and is listed last in `orchestration.start`
+  # so stopping `storage`/`delivery`/`blockchain` for maintenance does not block it.
   dc.ordering = Opt.some(
     @[
-      LcnAppOrdering(prerequisite: LezRlnInstance, dependent: RlnInstance),
-      LcnAppOrdering(prerequisite: RlnInstance, dependent: DeliveryInstance),
+      LcnAppOrdering(prerequisite: instances.lezRln, dependent: instances.rln),
+      LcnAppOrdering(prerequisite: instances.rln, dependent: instances.delivery),
     ]
   )
 
-  # [G110] Initial permissions: profile minimum (host-ambient) for all 5 modules.
+  # [G110] Initial permissions: profile minimum (host-ambient) for all 7 modules.
   let ambient =
     @[LcnAppPermissionSetting(permission: HostAmbient, constraints: HostAmbientConstraints)]
   var initial = @[
     LcnAppInitialSettings(module: StorageModule, permissions: ambient),
     LcnAppInitialSettings(module: LezRlnModule, permissions: ambient),
     LcnAppInitialSettings(module: RlnModule, permissions: ambient),
+    LcnAppInitialSettings(module: MembershipAllocModule, permissions: ambient),
     LcnAppInitialSettings(module: DeliveryModule, permissions: ambient),
     LcnAppInitialSettings(module: BlockchainModule, permissions: ambient),
+    LcnAppInitialSettings(module: OpenmetricsModule, permissions: ambient),
   ]
   sortSet(initial)
   dc.permissions = Opt.some(LcnDcPermissions(initial: Opt.some(initial)))
@@ -553,30 +848,43 @@ proc nodeConfig*(
   var rules = @[
     # rln -> runtime-control + lez_rln
     allowRule(
-      RlnInstance,
+      instances.rln,
       [
         rcScope(rcRouteMethods),
         providerScope(lezRlnPrimary, [A.Discover]),
         providerScope(
-          lezRlnPrimary, [A.Call, A.Establish_route, A.Renew_route], LezRlnInstance
+          lezRlnPrimary, [A.Call, A.Establish_route, A.Renew_route], instances.lezRln
         ),
       ],
     ),
     # delivery -> runtime-control + rln (rln_module defines events, so unconstrained
     # RouteAccess requires subscribe-event alongside call/establish-route/renew-route)
     allowRule(
-      DeliveryInstance,
+      instances.delivery,
       [
         rcScope(rcRouteMethods),
         providerScope(rlnPrimary, [A.Discover]),
         providerScope(
           rlnPrimary,
           [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          RlnInstance,
+          instances.rln,
         ),
       ],
     ),
-    # lcn_call -> all 5 modules (+ discover on lcn.storage_fetch and blockchain v1)
+    # openmetrics -> runtime-control + least-privilege lcn.metrics_source ONLY to {blockchain, storage, delivery}
+    allowRule(
+      instances.openmetrics,
+      [
+        rcScope(rcRouteMethods),
+        providerScope(metricsSource, [A.Discover]),
+        providerScopeInstances(
+          metricsSource,
+          [A.Call, A.Establish_route, A.Renew_route],
+          [instances.blockchain, instances.storage, instances.delivery],
+        ),
+      ],
+    ),
+    # lcn_call -> all 7 modules (+ discover on lcn.storage_fetch, lcn.metrics_source, and blockchain v1)
     allowRule(
       CliInstance,
       [
@@ -584,64 +892,77 @@ proc nodeConfig*(
         providerScope(
           storagePrimary,
           [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          StorageInstance,
+          instances.storage,
         ),
         providerScope(storageFetch, [A.Discover]),
+        providerScope(metricsSource, [A.Discover]),
         providerScope(lezRlnPrimary, [A.Discover]),
         providerScope(
-          lezRlnPrimary, [A.Call, A.Establish_route, A.Renew_route], LezRlnInstance
+          lezRlnPrimary, [A.Call, A.Establish_route, A.Renew_route], instances.lezRln
         ),
         providerScope(rlnPrimary, [A.Discover]),
         providerScope(
           rlnPrimary,
           [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          RlnInstance,
+          instances.rln,
+        ),
+        providerScope(macPrimary, [A.Discover]),
+        providerScope(
+          macPrimary,
+          [A.Call, A.Establish_route, A.Renew_route],
+          instances.membershipAlloc,
         ),
         providerScope(deliveryPrimary, [A.Discover]),
         providerScope(
           deliveryPrimary,
           [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          DeliveryInstance,
+          instances.delivery,
         ),
         providerScope(bcV2, [A.Discover]),
         providerScope(
           bcV2,
           [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          BlockchainInstance,
+          instances.blockchain,
         ),
         providerScope(bcV1, [A.Discover]),
         providerScope(
           bcV1,
           [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          BlockchainInstance,
+          instances.blockchain,
+        ),
+        providerScope(omPrimary, [A.Discover]),
+        providerScope(
+          omPrimary, [A.Call, A.Establish_route, A.Renew_route], instances.openmetrics
         ),
       ],
     ),
     # publish-event for modules that emit events
-    allowRule(StorageInstance, [providerScope(storagePrimary, [A.Publish_event])]),
-    allowRule(RlnInstance, [providerScope(rlnPrimary, [A.Publish_event])]),
-    allowRule(DeliveryInstance, [providerScope(deliveryPrimary, [A.Publish_event])]),
-    allowRule(BlockchainInstance, [providerScope(bcV2, [A.Publish_event])]),
+    allowRule(instances.storage, [providerScope(storagePrimary, [A.Publish_event])]),
+    allowRule(instances.rln, [providerScope(rlnPrimary, [A.Publish_event])]),
+    allowRule(instances.delivery, [providerScope(deliveryPrimary, [A.Publish_event])]),
+    allowRule(instances.blockchain, [providerScope(bcV2, [A.Publish_event])]),
   ]
   sortSet(rules)
   dc.policy.arm_Capability_authority.rules = rules
 
-  # W3-S orchestration: start all 5 modules + preparations for storage and delivery.
+  # W3-S orchestration: start all 7 modules + preparations for storage, delivery, and openmetrics.
   dc.orchestration = Opt.some(
     LcnDcOrchestration(
       start: Opt.some(
         @[
-          StorageInstance,
-          LezRlnInstance,
-          RlnInstance,
-          DeliveryInstance,
-          BlockchainInstance,
+          instances.storage,
+          instances.lezRln,
+          instances.rln,
+          instances.membershipAlloc,
+          instances.delivery,
+          instances.blockchain,
+          instances.openmetrics,
         ]
       ),
       preparations: Opt.some(
         @[
           LcnDcPreparation(
-            instance: Opt.some(StorageInstance),
+            instance: Opt.some(instances.storage),
             `method`: "stop",
             deadline_ms: uint32(PrepareDeadlineMs),
             undo: Opt.some(
@@ -651,12 +972,22 @@ proc nodeConfig*(
             ),
           ),
           LcnDcPreparation(
-            instance: Opt.some(DeliveryInstance),
+            instance: Opt.some(instances.delivery),
             `method`: "stop",
             deadline_ms: uint32(PrepareDeadlineMs),
             undo: Opt.some(
               LcnDcPreparationUndo(
                 `method`: "start", deadline_ms: uint32(PrepareDeadlineMs)
+              )
+            ),
+          ),
+          LcnDcPreparation(
+            instance: Opt.some(instances.openmetrics),
+            `method`: "stop",
+            deadline_ms: uint32(OpenmetricsPrepareDeadlineMs),
+            undo: Opt.some(
+              LcnDcPreparationUndo(
+                `method`: "start", deadline_ms: uint32(OpenmetricsPrepareDeadlineMs)
               )
             ),
           ),
@@ -675,34 +1006,48 @@ proc nodeConfig*(
     bytes: bytes,
     storagePrimary: storagePrimary,
     storageFetch: storageFetch,
+    metricsSource: metricsSource,
     lezRlnPrimary: lezRlnPrimary,
     rlnPrimary: rlnPrimary,
+    membershipAllocPrimary: macPrimary,
     deliveryPrimary: deliveryPrimary,
     blockchainV2: bcV2,
     blockchainV1: bcV1,
+    openmetricsPrimary: omPrimary,
     storageHash: storageArt.hash,
     lezRlnHash: lezRlnArt.hash,
     rlnHash: rlnArt.hash,
+    membershipAllocHash: macArt.hash,
     deliveryHash: deliveryArt.hash,
     blockchainHash: bcArt.hash,
+    openmetricsHash: omArt.hash,
     storageDecl: storageDecl,
     lezRlnDecl: lezRlnDecl,
     rlnDecl: rlnDecl,
+    membershipAllocDecl: macDecl,
     deliveryDecl: deliveryDecl,
     blockchainDecl: bcDecl,
+    openmetricsDecl: omDecl,
     storageEntry: factEntry(modules[0]),
     lezRlnEntry: factEntry(modules[1]),
     rlnEntry: factEntry(modules[2]),
-    deliveryEntry: factEntry(modules[3]),
-    blockchainEntry: factEntry(modules[4]),
+    membershipAllocEntry: factEntry(modules[3]),
+    deliveryEntry: factEntry(modules[4]),
+    blockchainEntry: factEntry(modules[5]),
+    openmetricsEntry: factEntry(modules[6]),
     permissions: permissions,
+    network: network,
     port: port,
     blendPort: blendPort,
+    metricsPort: metricsPort,
+    instances: instances,
     moduleHost: paths.moduleHost,
     storageLib: storageLib,
     lezRlnLib: lezRlnLib,
     rlnLib: rlnLib,
+    membershipAllocLib: macLib,
     deliveryLib: deliveryLib,
     blockchainLib: bcLib,
-    deployment: paths.blockchainDeployment,
+    openmetricsLib: omLib,
+    deployment: effectiveDeployment,
   )

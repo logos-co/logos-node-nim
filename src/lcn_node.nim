@@ -1,16 +1,21 @@
-## lcn-node: one-command 5-module Logos Core devnet launcher (L2).
+## lcn-node: one-command 7-module Logos Core node launcher (L3).
 ##
-##   lcn-node [run]   configure a data directory if it is new, start logosd with
-##                    storage, lez_rln, rln, delivery, and blockchain, wait until
-##                    all 5 are ready (and delivery reaches node_state "running"),
-##                    and stay in the foreground until Ctrl+C, SIGTERM, or SIGHUP
-##   lcn-node stop    the same stop, for a node whose launcher is gone
-##   lcn-node ctl …   logosctl on the node's session
-##   lcn-node reset   remove what lcn-node made in the data directory
+##   lcn-node [run]     configure a data directory if it is new, start logosd with
+##                      storage, lez_rln, rln, membership_alloc, delivery, blockchain,
+##                      and openmetrics, wait until all 7 are ready (and delivery
+##                      reaches node_state "running"), and stay in the foreground
+##                      until Ctrl+C, SIGTERM, or SIGHUP
+##   lcn-node upgrade   cleanly stop logosd, replace any modules whose artifact or
+##                      contract facts changed via `state_transfers` (mode: "move"),
+##                      verify all 7 instances start ready with state preserved, and
+##                      update lcn-node.json without resetting the node
+##   lcn-node stop      the same stop, for a node whose launcher is gone
+##   lcn-node ctl …     logosctl on the node's session
+##   lcn-node reset     remove what lcn-node made in the data directory
 ##
-## Shutdown uses W3-S orchestration preparations (`storage` stop/start and
-## `delivery` stop/start configured in `daemon-config.cbor`), so `daemon stop --wait`
-## and `SIGTERM` prepare both modules cleanly without a manual `storage.stop` CLI call.
+## Shutdown uses W3-S orchestration preparations (`storage`, `delivery`, and
+## `openmetrics` stop/start configured in `daemon-config.cbor`), so `daemon stop --wait`
+## and `SIGTERM` prepare all three cleanly without manual CLI stop calls.
 
 import std/[json, monotimes, nativesockets, net, os, posix, strutils, times]
 import results
@@ -19,18 +24,11 @@ import logos_daemon/daemon_config_types
 import ./nodelib
 
 const
-  Instances = [
-    (StorageModule, StorageInstance),
-    (LezRlnModule, LezRlnInstance),
-    (RlnModule, RlnInstance),
-    (DeliveryModule, DeliveryInstance),
-    (BlockchainModule, BlockchainInstance),
-  ]
   JsonMarker = "lcn-node.json"
   CreatingMarker = "lcn-node.creating"
   LockFile = "lcn-node.lock"
   OwnDirs = ["session", "config", "logs", "keygen"]
-  JsonFormat = 2
+  JsonFormat = 3
   DefaultStartupTimeoutS = 300
   StatusTimeoutMs = 60_000
   # W3-S stop bounds: preparation phase (20 s) + shutdown grace (20 s) + margin.
@@ -47,70 +45,109 @@ const
     ("storage_library_blake3", "the storage library's BLAKE3-256"),
     ("lez_rln_library_blake3", "the lez_rln library's BLAKE3-256"),
     ("rln_library_blake3", "the rln library's BLAKE3-256"),
+    ("membership_alloc_library_blake3", "the membership_alloc library's BLAKE3-256"),
     ("delivery_library_blake3", "the delivery library's BLAKE3-256"),
     ("blockchain_library_blake3", "the blockchain library's BLAKE3-256"),
+    ("openmetrics_library_blake3", "the openmetrics library's BLAKE3-256"),
     ("storage_primary_root", "storage's primary contract root"),
     ("lcn_storage_fetch_root", "lcn.storage_fetch's root"),
+    ("lcn_metrics_source_root", "lcn.metrics_source's root"),
     ("lez_rln_primary_root", "lez_rln's primary contract root"),
     ("rln_primary_root", "rln's primary contract root"),
+    ("membership_alloc_primary_root", "membership_alloc's primary contract root"),
     ("delivery_primary_root", "delivery's primary contract root"),
     ("blockchain_v2_root", "blockchain's v2 contract root"),
     ("blockchain_v1_root", "blockchain's v1 contract root"),
+    ("openmetrics_primary_root", "openmetrics's primary contract root"),
     ("storage_declaration_blake3", "storage's configuration declaration (BLAKE3-256)"),
     ("lez_rln_declaration_blake3", "lez_rln's configuration declaration (BLAKE3-256)"),
     ("rln_declaration_blake3", "rln's configuration declaration (BLAKE3-256)"),
+    (
+      "membership_alloc_declaration_blake3",
+      "membership_alloc's configuration declaration (BLAKE3-256)",
+    ),
     ("delivery_declaration_blake3", "delivery's configuration declaration (BLAKE3-256)"),
-    ("blockchain_declaration_blake3", "blockchain's configuration declaration (BLAKE3-256)"),
+    (
+      "blockchain_declaration_blake3",
+      "blockchain's configuration declaration (BLAKE3-256)",
+    ),
+    (
+      "openmetrics_declaration_blake3",
+      "openmetrics's configuration declaration (BLAKE3-256)",
+    ),
     ("storage_entry_blake3", "the storage instance's module entry (BLAKE3-256)"),
     ("lez_rln_entry_blake3", "the lez_rln instance's module entry (BLAKE3-256)"),
     ("rln_entry_blake3", "the rln instance's module entry (BLAKE3-256)"),
+    (
+      "membership_alloc_entry_blake3",
+      "the membership_alloc instance's module entry (BLAKE3-256)",
+    ),
     ("delivery_entry_blake3", "the delivery instance's module entry (BLAKE3-256)"),
     ("blockchain_entry_blake3", "the blockchain instance's module entry (BLAKE3-256)"),
+    ("openmetrics_entry_blake3", "the openmetrics instance's module entry (BLAKE3-256)"),
     ("permissions_blake3", "the permissions section (BLAKE3-256)"),
   ]
   EntryNames = [
     "storage_entry_blake3",
     "lez_rln_entry_blake3",
     "rln_entry_blake3",
+    "membership_alloc_entry_blake3",
     "delivery_entry_blake3",
     "blockchain_entry_blake3",
+    "openmetrics_entry_blake3",
   ]
   PathNames = [
     ("module_host", "the Module Host"),
     ("storage_library", "the storage library"),
     ("lez_rln_library", "the lez_rln library"),
     ("rln_library", "the rln library"),
+    ("membership_alloc_library", "the membership_alloc library"),
     ("delivery_library", "the delivery library"),
     ("blockchain_library", "the blockchain library"),
+    ("openmetrics_library", "the openmetrics library"),
     ("blockchain_deployment", "blockchain's deployment file"),
   ]
   Usage =
-    """usage: lcn-node [--data-dir DIR] [run] [--startup-timeout SECONDS]
-                [--blockchain-port PORT] [--blend-port PORT]
-       lcn-node [--data-dir DIR] stop
-       lcn-node [--data-dir DIR] ctl LOGOSCTL-ARGS...
-       lcn-node [--data-dir DIR] reset [--yes]
+    """usage: lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] [run]
+                [--startup-timeout SECONDS] [--blockchain-port PORT]
+                [--blend-port PORT] [--metrics-port PORT] [--genesis FILE]
+       lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] upgrade
+                [--startup-timeout SECONDS]
+       lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] stop
+       lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] ctl LOGOSCTL-ARGS...
+       lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] reset [--yes]
 
 run (the default): the first run in a new or empty data directory configures a
-  local 5-module offline devnet node (storage, lez_rln, rln, delivery, and
-  blockchain); every run starts logosd, waits until all 5 are ready (and
-  delivery reaches node_state "running", --startup-timeout default 300 s), and
-  stays in the foreground. Ctrl+C, SIGTERM, or SIGHUP runs `daemon stop --wait`
-  (with W3-S preparations for storage and delivery). A second Ctrl+C sends
-  logosd SIGTERM, a third SIGKILL.
-  --blockchain-port and --blend-port fix blockchain's two loopback ports at the
-  first run; they are free ones otherwise, and kept.
+  7-module Logos Core node (storage, lez_rln, rln, membership_alloc, delivery,
+  blockchain, and openmetrics); every run starts logosd, waits until all 7 are
+  ready (and delivery reaches node_state "running", --startup-timeout default
+  300 s), and stays in the foreground. Ctrl+C, SIGTERM, or SIGHUP runs
+  `daemon stop --wait` (with W3-S preparations for storage, delivery, and
+  openmetrics). A second Ctrl+C sends logosd SIGTERM, a third SIGKILL.
+  --network devnet (default): loopback-only offline standalone devnet with
+    ephemeral free ports.
+  --network testnet-0.4: Testnet v0.4 profile (blockchain 3000/udp, blend
+    3400/udp, delivery 9000/udp & 30303/tcp+udp, openmetrics 127.0.0.1:9464).
+  --blockchain-port, --blend-port, --metrics-port, and --genesis fix first-run
+    choices and are kept in lcn-node.json.
+upgrade: cleanly stops logosd (if running), identifies any module whose pinned
+  artifact or contract facts changed compared to the current build, migrates its
+  persistent state to a new generation instance via daemon-config `state_transfers`
+  (mode: "move"), restarts logosd to apply and verify all 7 instances reach
+  ready, and updates lcn-node.json without resetting keys or state.
 stop: the same stop, for a node whose launcher is gone.
 ctl: logosctl --session-dir <data>/session LOGOSCTL-ARGS...
-reset: removes what lcn-node made in the data directory (the devnet's chain and
+reset: removes what lcn-node made in the data directory (the node's chain and
   all module state with it), after you type "reset" (--yes: without asking).
 
 One data directory, one build: a directory made by another build of the
-libraries, contracts or configuration declarations is refused; run the build
-that made it, or reset it.
+libraries, contracts or configuration declarations is refused on `run`; run
+`lcn-node upgrade` to migrate persistent state in place, run the build that made
+it, or reset it with `lcn-node reset`.
 
 The data directory: --data-dir, else LCN_NODE_DATA_DIR, else
-$XDG_DATA_HOME/lcn-node, else ~/.local/share/lcn-node."""
+$XDG_DATA_HOME/lcn-node (or lcn-node-testnet-0.4 for --network testnet-0.4),
+else ~/.local/share/lcn-node (or lcn-node-testnet-0.4)."""
 
 # Output -------------------------------------------------------------------------------
 
@@ -388,8 +425,11 @@ type
 
   Opts = object
     dataDir: string
+    network: NetworkProfile
+    networkGiven: bool
     startupTimeoutS: int
-    port, blendPort: int
+    port, blendPort, metricsPort: int
+    genesis: string
     yes: bool
     cmd: string
     rest: seq[string]
@@ -426,22 +466,29 @@ proc buildFromEnv(): Build =
       storagePackage: envPath("LCN_NODE_STORAGE_MODULE", dir = true),
       lezRlnPackage: envPath("LCN_NODE_LEZ_RLN_MODULE", dir = true),
       rlnPackage: envPath("LCN_NODE_RLN_MODULE", dir = true),
+      membershipAllocPackage: envPath("LCN_NODE_MEMBERSHIP_ALLOC_MODULE", dir = true),
       deliveryPackage: envPath("LCN_NODE_DELIVERY_MODULE", dir = true),
       blockchainPackage: envPath("LCN_NODE_BLOCKCHAIN_MODULE", dir = true),
+      openmetricsPackage: envPath("LCN_NODE_OPENMETRICS_MODULE", dir = true),
       blockchainDeployment: envPath("LCN_NODE_BLOCKCHAIN_DEPLOYMENT"),
       storageFetchCddl: envPath("LCN_NODE_STORAGE_FETCH_CDDL"),
+      metricsSourceCddl: envPath("LCN_NODE_METRICS_SOURCE_CDDL"),
     ),
     blockchainStandaloneCfg: envPath("LCN_NODE_BLOCKCHAIN_STANDALONE_CFG"),
   )
 
-proc defaultDataDir(): string =
+proc defaultDataDir(network = npDevnet): string =
+  let leaf =
+    case network
+    of npDevnet: "lcn-node"
+    of npTestnet04: "lcn-node-testnet-0.4"
   let xdg = getEnv("XDG_DATA_HOME")
   if xdg.len > 0 and xdg.isAbsolute:
-    return xdg / "lcn-node"
+    return xdg / leaf
   let home = getEnv("HOME")
   if home.len == 0:
     die("no data directory: set --data-dir, LCN_NODE_DATA_DIR or HOME")
-  home / ".local" / "share" / "lcn-node"
+  home / ".local" / "share" / leaf
 
 proc normal(path: string): string =
   try:
@@ -455,11 +502,13 @@ proc resolveNode(o: Opts, needBuild = true): Node =
     d = getEnv("LCN_NODE_DATA_DIR")
   let explicit = d.len > 0
   if d.len == 0:
-    d = defaultDataDir()
+    d = defaultDataDir(o.network)
   result.dir = normal(d)
   result.session = normal(result.dir / "session")
-  if explicit and result.dir != normal(defaultDataDir()):
+  if explicit and result.dir != normal(defaultDataDir(o.network)):
     result.dirArg = " --data-dir " & quoteShell(result.dir)
+  elif o.network != npDevnet:
+    result.dirArg = " --network " & networkName(o.network)
   if needBuild:
     result.build = buildFromEnv()
 
@@ -477,6 +526,17 @@ proc ctl(
   argv.add(["--timeout", $timeoutMs])
   argv.add(args)
   await(spawnChild(argv), (if limitMs > 0: limitMs else: timeoutMs + 2000), abortAt)
+
+proc instancesList(names: InstanceNames): seq[(string, string)] =
+  @[
+    (StorageModule, names.storage),
+    (LezRlnModule, names.lezRln),
+    (RlnModule, names.rln),
+    (MembershipAllocModule, names.membershipAlloc),
+    (DeliveryModule, names.delivery),
+    (BlockchainModule, names.blockchain),
+    (OpenmetricsModule, names.openmetrics),
+  ]
 
 # Session path length [DAEMON.md §2; G58] ----------------------------------------------
 
@@ -516,31 +576,46 @@ proc checkAdx() =
           "it would end with SIGILL"
       )
 
-proc portTaken(port: uint16): bool =
-  for (typ, proto) in [
-    (SockType.SOCK_DGRAM, Protocol.IPPROTO_UDP),
-    (SockType.SOCK_STREAM, Protocol.IPPROTO_TCP),
-  ]:
+proc portTaken(port: uint16, host = LoopbackHost, checkTcp = true, checkUdp = true): bool =
+  var pairs: seq[(SockType, Protocol)] = @[]
+  if checkUdp:
+    pairs.add((SockType.SOCK_DGRAM, Protocol.IPPROTO_UDP))
+  if checkTcp:
+    pairs.add((SockType.SOCK_STREAM, Protocol.IPPROTO_TCP))
+  for (typ, proto) in pairs:
     var s: Socket
     try:
       s = newSocket(Domain.AF_INET, typ, proto)
     except CatchableError:
       return true
     try:
-      s.bindAddr(Port(port), LoopbackHost)
+      if typ == SockType.SOCK_STREAM:
+        s.setSockOpt(OptReuseAddr, true)
+      s.bindAddr(Port(port), host)
     except CatchableError:
       s.close()
       return true
     s.close()
   false
 
-proc checkPorts(port, blendPort: uint16) =
+proc checkPorts(
+    port, blendPort, metricsPort: uint16, network = npDevnet
+) =
+  let bcHost =
+    case network
+    of npDevnet: LoopbackHost
+    of npTestnet04: WildcardHost
   for (name, p) in [("swarm", port), ("blend", blendPort)]:
-    if portTaken(p):
+    if portTaken(p, host = bcHost, checkTcp = (network == npDevnet), checkUdp = true):
       die(
-        "blockchain's " & name & " port " & $p & " on 127.0.0.1 is taken; this data " &
+        "blockchain's " & name & " port " & $p & " on " & bcHost & " is taken; this data " &
           "directory keeps it (a first-run choice). Free it, or reset the directory."
       )
+  if portTaken(metricsPort, host = LoopbackHost, checkTcp = true, checkUdp = false):
+    die(
+      "openmetrics port " & $metricsPort & " on 127.0.0.1 is taken; this data " &
+        "directory keeps it (a first-run choice). Free it, or reset the directory."
+    )
 
 # Locks --------------------------------------------------------------------------------
 
@@ -654,25 +729,34 @@ proc fingerprint(c: NodeConfig): JsonNode =
     "storage_library_blake3": hexOf(c.storageHash),
     "lez_rln_library_blake3": hexOf(c.lezRlnHash),
     "rln_library_blake3": hexOf(c.rlnHash),
+    "membership_alloc_library_blake3": hexOf(c.membershipAllocHash),
     "delivery_library_blake3": hexOf(c.deliveryHash),
     "blockchain_library_blake3": hexOf(c.blockchainHash),
+    "openmetrics_library_blake3": hexOf(c.openmetricsHash),
     "storage_primary_root": hexOf(c.storagePrimary),
     "lcn_storage_fetch_root": hexOf(c.storageFetch),
+    "lcn_metrics_source_root": hexOf(c.metricsSource),
     "lez_rln_primary_root": hexOf(c.lezRlnPrimary),
     "rln_primary_root": hexOf(c.rlnPrimary),
+    "membership_alloc_primary_root": hexOf(c.membershipAllocPrimary),
     "delivery_primary_root": hexOf(c.deliveryPrimary),
     "blockchain_v2_root": hexOf(c.blockchainV2),
     "blockchain_v1_root": hexOf(c.blockchainV1),
+    "openmetrics_primary_root": hexOf(c.openmetricsPrimary),
     "storage_declaration_blake3": blake3Hex(c.storageDecl),
     "lez_rln_declaration_blake3": blake3Hex(c.lezRlnDecl),
     "rln_declaration_blake3": blake3Hex(c.rlnDecl),
+    "membership_alloc_declaration_blake3": blake3Hex(c.membershipAllocDecl),
     "delivery_declaration_blake3": blake3Hex(c.deliveryDecl),
     "blockchain_declaration_blake3": blake3Hex(c.blockchainDecl),
+    "openmetrics_declaration_blake3": blake3Hex(c.openmetricsDecl),
     "storage_entry_blake3": blake3Hex(c.storageEntry),
     "lez_rln_entry_blake3": blake3Hex(c.lezRlnEntry),
     "rln_entry_blake3": blake3Hex(c.rlnEntry),
+    "membership_alloc_entry_blake3": blake3Hex(c.membershipAllocEntry),
     "delivery_entry_blake3": blake3Hex(c.deliveryEntry),
     "blockchain_entry_blake3": blake3Hex(c.blockchainEntry),
+    "openmetrics_entry_blake3": blake3Hex(c.openmetricsEntry),
     "permissions_blake3": blake3Hex(c.permissions),
   }
 
@@ -682,18 +766,53 @@ proc pathsOf(c: NodeConfig, b: Build): JsonNode =
     "storage_library": c.storageLib,
     "lez_rln_library": c.lezRlnLib,
     "rln_library": c.rlnLib,
+    "membership_alloc_library": c.membershipAllocLib,
     "delivery_library": c.deliveryLib,
     "blockchain_library": c.blockchainLib,
+    "openmetrics_library": c.openmetricsLib,
     "blockchain_deployment": c.deployment,
     "logosd": b.logosd,
   }
 
-proc markerOf(c: NodeConfig, b: Build, setHash: string): JsonNode =
+proc instancesJson(names: InstanceNames): JsonNode =
+  %*{
+    "storage": names.storage,
+    "lez_rln": names.lezRln,
+    "rln": names.rln,
+    "membership_alloc": names.membershipAlloc,
+    "delivery": names.delivery,
+    "blockchain": names.blockchain,
+    "openmetrics": names.openmetrics,
+  }
+
+proc instancesFromMarker(m: JsonNode): InstanceNames =
+  result = defaultInstanceNames()
+  let j = m{"instances"}
+  if not j.isNil and j.kind == JObject:
+    result.storage = j{"storage"}.getStr(StorageInstance)
+    result.lezRln = j{"lez_rln"}.getStr(LezRlnInstance)
+    result.rln = j{"rln"}.getStr(RlnInstance)
+    result.membershipAlloc = j{"membership_alloc"}.getStr(MembershipAllocInstance)
+    result.delivery = j{"delivery"}.getStr(DeliveryInstance)
+    result.blockchain = j{"blockchain"}.getStr(BlockchainInstance)
+    result.openmetrics = j{"openmetrics"}.getStr(OpenmetricsInstance)
+
+proc markerOf(
+    c: NodeConfig, b: Build, setHash: string, genesis = ""
+): JsonNode =
   %*{
     "format": JsonFormat,
     "program": "lcn-node",
+    "network": networkName(c.network),
+    "instances": instancesJson(c.instances),
     "fingerprint": fingerprint(c),
-    "choices": {"blockchain_port": int(c.port), "blend_port": int(c.blendPort)},
+    "choices": {
+      "network": networkName(c.network),
+      "blockchain_port": int(c.port),
+      "blend_port": int(c.blendPort),
+      "metrics_port": int(c.metricsPort),
+      "genesis": genesis,
+    },
     "paths": pathsOf(c, b),
     "configuration_blake3": setHash,
   }
@@ -707,18 +826,46 @@ proc readMarker(dir: string): JsonNode =
   if result{"format"}.getInt != JsonFormat or result{"fingerprint"}.isNil or
       result{"fingerprint"}.kind != JObject or result{"choices"}.isNil or
       result{"choices"}.kind != JObject:
-    die(path & " is not a format " & $JsonFormat & " marker. Reset the directory.")
+    die(
+      path & " is not a format " & $JsonFormat &
+        " marker. Upgrade or reset the directory."
+    )
 
-proc configOf(n: Node, port, blendPort: uint16): NodeConfig =
-  nodeConfig(n.build.paths, port, blendPort)
+proc configOf(
+    n: Node,
+    port, blendPort, metricsPort: uint16,
+    network = npDevnet,
+    instances = defaultInstanceNames(),
+    stateTransfers: openArray[LcnAppStateTransfer] = [],
+    runtimeId = "assigned-by-init",
+    genesisPath = "",
+): NodeConfig =
+  nodeConfig(
+    n.build.paths,
+    port = port,
+    blendPort = blendPort,
+    metricsPort = metricsPort,
+    runtimeId = runtimeId,
+    network = network,
+    instances = instances,
+    stateTransfers = stateTransfers,
+    genesisPath = genesisPath,
+  )
 
 proc printConfig(c: NodeConfig) =
+  say("  network profile              " & networkName(c.network))
   say("  storage library BLAKE3       " & hexOf(c.storageHash))
   say("  lez_rln library BLAKE3       " & hexOf(c.lezRlnHash))
   say("  rln library BLAKE3           " & hexOf(c.rlnHash))
+  say("  membership_alloc BLAKE3      " & hexOf(c.membershipAllocHash))
   say("  delivery library BLAKE3      " & hexOf(c.deliveryHash))
   say("  blockchain library BLAKE3    " & hexOf(c.blockchainHash))
-  say("  blockchain swarm/blend ports " & $c.port & " / " & $c.blendPort & " on 127.0.0.1")
+  say("  openmetrics library BLAKE3   " & hexOf(c.openmetricsHash))
+  let bcHost = (if c.network == npDevnet: LoopbackHost else: WildcardHost)
+  say(
+    "  blockchain swarm/blend ports " & $c.port & " / " & $c.blendPort & " on " & bcHost
+  )
+  say("  openmetrics HTTP endpoint    http://127.0.0.1:" & $c.metricsPort & "/metrics")
 
 proc interruptedBeforeStart() {.noreturn.} =
   say("lcn-node: " & signalName(firstSignal) & ": stopped before logosd started")
@@ -763,53 +910,94 @@ proc firstRun(n: Node, o: Opts): NodeConfig =
   writeAtomically(creating, "lcn-node first run, pid " & $getpid() & ", " & $now() & "\n")
   privateDir(n.dir / "config")
   privateDir(n.dir / "logs")
-  let port = (if o.port > 0: uint16(o.port) else: freePort())
-  var blendPort = (if o.blendPort > 0: uint16(o.blendPort) else: freePort())
+
+  let genesisPath =
+    if o.genesis.len > 0:
+      let p = normal(o.genesis)
+      if not fileExists(p):
+        die("--genesis file does not exist: " & p)
+      p
+    else:
+      ""
+
+  let port =
+    if o.port > 0: uint16(o.port)
+    elif o.network == npTestnet04: TestnetBlockchainPort
+    else: freePort()
+  var blendPort =
+    if o.blendPort > 0: uint16(o.blendPort)
+    elif o.network == npTestnet04: TestnetBlendPort
+    else: freePort()
   while blendPort == port:
     blendPort = freePort()
-  if o.port > 0 or o.blendPort > 0:
-    checkPorts(port, blendPort)
-  say("lcn-node: the first run in " & n.dir)
+  var metricsPort =
+    if o.metricsPort > 0: uint16(o.metricsPort)
+    elif o.network == npTestnet04: TestnetMetricsPort
+    else: freePort()
+  while metricsPort == port or metricsPort == blendPort:
+    metricsPort = freePort()
 
-  # The blockchain devnet keystore, generated by `lcn-keygen` in a child process [F6].
+  if o.port > 0 or o.blendPort > 0 or o.metricsPort > 0 or o.network == npTestnet04:
+    checkPorts(port, blendPort, metricsPort, o.network)
+
+  say("lcn-node: the first run in " & n.dir & " (network: " & networkName(o.network) & ")")
+
+  # In default devnet mode (no custom --genesis), generate the standalone devnet
+  # keystore via `lcn-keygen` in a child process [F6].
+  let useDevnetKeygen = (o.network == npDevnet and genesisPath.len == 0)
   let keygen = n.dir / "keygen"
-  if dirExists(keygen):
-    removeDir(keygen)
-  privateDir(keygen)
-  let bcLib =
-    n.build.paths.blockchainPackage / "lib" / (DynlibFormat % "logos_blockchain_module")
-  let bcCfgCddl =
-    n.build.paths.blockchainPackage / "share" / "logos-blockchain-module" /
-    "blockchain_config.cddl"
-  say("--- the devnet keystore: a blockchain node's first start in keygen/ (logs/keystore.log)")
-  let k = await(
-    spawnChild(
-      @[
-        n.build.keygen,
-        "--lib=" & bcLib,
-        "--config-cddl=" & bcCfgCddl,
-        "--deployment=" & n.build.paths.blockchainDeployment,
-        "--standalone-config=" & n.build.blockchainStandaloneCfg,
-        "--scratch=" & keygen / "scratch",
-        "--out=" & keygen / "keystore.yaml",
-      ],
-      outPath = n.dir / "logs" / "keystore.log",
-      errPath = n.dir / "logs" / "keystore.log",
-    ),
-    KeystoreTimeoutMs,
-    abortAt = 1,
-  )
-  if k.aborted:
-    interruptedBeforeStart()
-  if k.code != 0 or k.timedOut or not fileExists(keygen / "keystore.yaml"):
-    die("the keystore step failed (" & why(k) & "); its log: " & n.dir / "logs" / "keystore.log")
-  removeDir(keygen / "scratch")
+  if useDevnetKeygen:
+    if dirExists(keygen):
+      removeDir(keygen)
+    privateDir(keygen)
+    let bcLib =
+      n.build.paths.blockchainPackage / "lib" / (DynlibFormat % "logos_blockchain_module")
+    let bcCfgCddl =
+      n.build.paths.blockchainPackage / "share" / "logos-blockchain-module" /
+      "blockchain_config.cddl"
+    say("--- the devnet keystore: a blockchain node's first start in keygen/ (logs/keystore.log)")
+    let k = await(
+      spawnChild(
+        @[
+          n.build.keygen,
+          "--lib=" & bcLib,
+          "--config-cddl=" & bcCfgCddl,
+          "--deployment=" & n.build.paths.blockchainDeployment,
+          "--standalone-config=" & n.build.blockchainStandaloneCfg,
+          "--scratch=" & keygen / "scratch",
+          "--out=" & keygen / "keystore.yaml",
+        ],
+        outPath = n.dir / "logs" / "keystore.log",
+        errPath = n.dir / "logs" / "keystore.log",
+      ),
+      KeystoreTimeoutMs,
+      abortAt = 1,
+    )
+    if k.aborted:
+      interruptedBeforeStart()
+    if k.code != 0 or k.timedOut or not fileExists(keygen / "keystore.yaml"):
+      die(
+        "the keystore step failed (" & why(k) & "); its log: " &
+          n.dir / "logs" / "keystore.log"
+      )
+    removeDir(keygen / "scratch")
 
   # Daemon configuration.
-  result = configOf(n, port, blendPort)
+  result = configOf(
+    n,
+    port = port,
+    blendPort = blendPort,
+    metricsPort = metricsPort,
+    network = o.network,
+    instances = defaultInstanceNames(),
+    genesisPath = genesisPath,
+  )
   let cfg = n.dir / "config" / "daemon-config.cbor"
   writeAtomically(cfg, toStr(result.bytes))
-  say("--- the daemon configuration: config/daemon-config.cbor (" & $result.bytes.len & " bytes)")
+  say(
+    "--- the daemon configuration: config/daemon-config.cbor (" & $result.bytes.len &
+      " bytes)"
+  )
   printConfig(result)
   if signals() > 0:
     interruptedBeforeStart()
@@ -824,25 +1012,35 @@ proc firstRun(n: Node, o: Opts): NodeConfig =
   if signals() > 0:
     interruptedBeforeStart()
 
-  # Install keystore (0600) in blockchain instance state before first start.
-  let state = n.session / "state"
-  for d in [state, state / "modules", state / "modules" / BlockchainInstance]:
-    privateDir(d)
-  let installed = state / "modules" / BlockchainInstance / "keystore.yaml"
-  try:
-    copyFile(keygen / "keystore.yaml", installed & ".tmp")
-    setFilePermissions(installed & ".tmp", {fpUserRead, fpUserWrite})
-    moveFile(installed & ".tmp", installed)
-  except CatchableError as e:
-    die("cannot install the keystore: " & e.msg)
-  removeDir(keygen)
-  say("--- the keystore installed (0600): session/state/modules/blockchain/keystore.yaml")
+  if useDevnetKeygen:
+    # Install keystore (0600) in blockchain instance state before first start.
+    let state = n.session / "state"
+    for d in [state, state / "modules", state / "modules" / BlockchainInstance]:
+      privateDir(d)
+    let installed = state / "modules" / BlockchainInstance / "keystore.yaml"
+    try:
+      copyFile(keygen / "keystore.yaml", installed & ".tmp")
+      setFilePermissions(installed & ".tmp", {fpUserRead, fpUserWrite})
+      moveFile(installed & ".tmp", installed)
+    except CatchableError as e:
+      die("cannot install the keystore: " & e.msg)
+    removeDir(keygen)
+    say(
+      "--- the keystore installed (0600): session/state/modules/blockchain/keystore.yaml"
+    )
 
   let held = n.heldConfig()
   n.writeDiag(abortAt = 1)
   writeAtomically(
     n.dir / JsonMarker,
-    pretty(markerOf(result, n.build, blake3Hex(held.toOpenArrayByte(0, held.high)))) & "\n",
+    pretty(
+      markerOf(
+        result,
+        n.build,
+        blake3Hex(held.toOpenArrayByte(0, held.high)),
+        genesis = genesisPath,
+      )
+    ) & "\n",
   )
   try:
     removeFile(creating)
@@ -895,15 +1093,17 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
     case key
     of "module_host":
       return heldConfig.runtime.module_host.get("")
-    of "storage_library", "lez_rln_library", "rln_library", "delivery_library",
-        "blockchain_library":
+    of "storage_library", "lez_rln_library", "rln_library", "membership_alloc_library",
+        "delivery_library", "blockchain_library", "openmetrics_library":
       let inst =
         case key
-        of "storage_library": StorageInstance
-        of "lez_rln_library": LezRlnInstance
-        of "rln_library": RlnInstance
-        of "delivery_library": DeliveryInstance
-        else: BlockchainInstance
+        of "storage_library": c.instances.storage
+        of "lez_rln_library": c.instances.lezRln
+        of "rln_library": c.instances.rln
+        of "membership_alloc_library": c.instances.membershipAlloc
+        of "delivery_library": c.instances.delivery
+        of "blockchain_library": c.instances.blockchain
+        else: c.instances.openmetrics
       for mm in heldConfig.modules.get(@[]):
         if mm.instance == inst and
             mm.implementation.kind == LcnAppImplementationKind.Process_hosted_dynamic:
@@ -1032,7 +1232,7 @@ proc startLogosd(n: Node): Logosd =
     discard
   Logosd(pid: s.pid, own: true)
 
-# Stop (W3-S: logosd orchestrator runs storage & delivery preparations) ----------------
+# Stop (W3-S: logosd orchestrator runs storage, delivery, and openmetrics preparations)
 
 type Stop = object
   base: int
@@ -1062,8 +1262,8 @@ proc escalate(s: var Stop, lg: var Logosd, n: Node) =
 
 proc stopNode(n: Node, lg: var Logosd, base: int): bool =
   ## Runs `daemon stop --wait` directly: W3-S preparations in `daemon-config.cbor`
-  ## instruct the orchestrator to prepare `storage` and `delivery` cleanly before
-  ## shutting down. No `module stop`, so all intents stay `requested` (F2).
+  ## instruct the orchestrator to prepare `storage`, `delivery`, and `openmetrics`
+  ## cleanly before shutting down. No `module stop`, so all intents stay `requested` (F2).
   var s = Stop(base: base)
   let t0 = getMonoTime()
   let hosts = hostsOf(lg.pid)
@@ -1138,6 +1338,18 @@ proc stopNode(n: Node, lg: var Logosd, base: int): bool =
     say("Module Host left: pid " & $pid & ": " & cmd)
   say("stop each with: kill <pid>")
   false
+
+proc findDetachedLogosd(n: Node): Logosd =
+  result = Logosd(own: false)
+  try:
+    let pid = parseInt(readFile(n.dir / "logs" / "logosd.pid").strip)
+    let args = commandOf(pid).splitWhitespace
+    if args.len > 2 and args[0].extractFilename == "logosd":
+      for i in 1 ..< args.high:
+        if args[i] == "--session-dir" and args[i + 1] == n.session:
+          result.pid = Pid(pid)
+  except CatchableError:
+    discard
 
 # Start --------------------------------------------------------------------------------
 
@@ -1215,7 +1427,7 @@ proc waitReady(
     return (wFailed, instance & ": " & why(w))
 
 proc waitDeliveryRunning(
-    n: Node, lg: var Logosd, deadline: MonoTime
+    n: Node, lg: var Logosd, deliveryInstance: string, deadline: MonoTime
 ): (Waited, string) =
   ## `delivery_module` starts its inner stack asynchronously after `_MODULE_init`
   ## (`ready` != `running`); poll `node_state` until `"running"`.
@@ -1226,9 +1438,16 @@ proc waitDeliveryRunning(
       return (wEnded, "")
     let left = (deadline - getMonoTime()).ms
     if left <= 0:
-      return (wFailed, "delivery did not reach node_state running within the startup timeout")
+      return (
+        wFailed,
+        "delivery did not reach node_state running within the startup timeout",
+      )
     let callTimeout = int(min(left, 15_000'i64))
-    let r = n.ctl(["call", DeliveryModule, "node_state"], callTimeout, abortAt = 1)
+    let r = n.ctl(
+      ["call", DeliveryModule, "node_state", "--instance", deliveryInstance],
+      callTimeout,
+      abortAt = 1,
+    )
     if r.aborted:
       return (wInterrupted, "")
     if lg.checkEnded(n):
@@ -1243,6 +1462,53 @@ proc waitDeliveryRunning(
         return (wFailed, "delivery inner node failed to start: " & reason)
     os.sleep(200)
 
+proc waitAllInstancesReady(
+    n: Node, c: NodeConfig, lg: var Logosd, t0: MonoTime, timeoutS: int
+): (Waited, string) =
+  let deadline = t0 + initDuration(seconds = timeoutS)
+  let statusDeadline = t0 + initDuration(milliseconds = StatusTimeoutMs)
+  while true:
+    if signals() > 0:
+      return (wInterrupted, "")
+    if lg.checkEnded(n):
+      return (wEnded, "")
+    let s = n.ctl(["status"], 2000, abortAt = 1)
+    if s.aborted:
+      return (wInterrupted, "")
+    if s.code == 0:
+      break
+    if getMonoTime() > statusDeadline:
+      return (
+        wFailed,
+        "logosd did not answer status within " & $(StatusTimeoutMs div 1000) & " s",
+      )
+    os.sleep(200)
+  say(
+    "--- logosd answers; waiting for all 7 modules (storage, lez_rln, rln, " &
+      "membership_alloc, delivery, blockchain, openmetrics; at most " & $timeoutS & " s)"
+  )
+  for (module, instance) in instancesList(c.instances):
+    let (w, text) = n.waitReady(lg, module, instance, deadline)
+    case w
+    of wReady:
+      say(instance & " (" & module & ") is ready (" & elapsed(t0) & ")")
+      if module == DeliveryModule:
+        let (dw, dtext) = n.waitDeliveryRunning(lg, instance, deadline)
+        case dw
+        of wReady:
+          say(instance & " (" & DeliveryModule & ") is running (" & elapsed(t0) & ")")
+        else:
+          return (dw, dtext)
+    of wStopped:
+      say(
+        instance & " (" & module & ") is stopped: its intent is `stopped`, so logosd " &
+          "leaves it unloaded. Start it with:\n  lcn-node" & n.dirArg &
+          " ctl module start " & module & " --instance " & instance
+      )
+    else:
+      return (w, text)
+  (wReady, "")
+
 proc summary(n: Node, c: NodeConfig, t0: MonoTime) =
   say("")
   say("lcn-node: the node is ready (" & elapsed(t0) & ")")
@@ -1250,12 +1516,26 @@ proc summary(n: Node, c: NodeConfig, t0: MonoTime) =
   if ls.code == 0:
     say(ls.output.strip(leading = false))
   say("")
+  say("  network          " & networkName(c.network))
   say("  data directory   " & n.dir)
   say("  session          " & n.session)
-  say("  storage          127.0.0.1 (ephemeral port)")
-  say("  lez_rln / rln    offline devnet registry (127.0.0.1:9)")
-  say("  delivery         127.0.0.1 (ephemeral TCP/QUIC port, RLN -> rln)")
-  say("  blockchain       127.0.0.1, swarm port " & $c.port & ", blend port " & $c.blendPort)
+  case c.network
+  of npDevnet:
+    say("  storage          127.0.0.1 (ephemeral port)")
+    say("  lez_rln / rln    offline devnet registry (127.0.0.1:9)")
+    say("  membership_alloc loopback libp2p allocation client")
+    say("  delivery         127.0.0.1 (ephemeral TCP/QUIC port, RLN -> " & c.instances.rln & ")")
+    say("  blockchain       127.0.0.1, swarm port " & $c.port & ", blend port " & $c.blendPort)
+  of npTestnet04:
+    say("  storage          0.0.0.0:" & $TestnetStoragePort)
+    say("  lez_rln / rln    LEZ testnet (" & TestnetSequencerUrl & ")")
+    say("  membership_alloc sponsored RLN allocation client")
+    say(
+      "  delivery         0.0.0.0, tcp/quic " & $TestnetDeliveryTcpPort & ", discv5 " &
+        $TestnetDeliveryDiscv5Port & "/udp (preset logos.test)"
+    )
+    say("  blockchain       0.0.0.0, swarm port " & $c.port & "/udp, blend port " & $c.blendPort & "/udp")
+  say("  openmetrics      http://127.0.0.1:" & $c.metricsPort & "/{health,metrics}")
   say("  logosd's log     " & n.dir / "logs" / "logosd.err")
   say("  logosctl         lcn-node" & n.dirArg & " ctl call blockchain_module cryptarchia_info")
   say("")
@@ -1265,57 +1545,7 @@ proc startAndServe(n: Node, c: NodeConfig, o: Opts): int =
   let t0 = getMonoTime()
   var lg = startLogosd(n)
   say("--- logosd started (pid " & $lg.pid & "); its log: logs/logosd.err")
-  let deadline = t0 + initDuration(seconds = o.startupTimeoutS)
-  var outcome = wReady
-  var failure = ""
-  block starting:
-    let statusDeadline = t0 + initDuration(milliseconds = StatusTimeoutMs)
-    while true:
-      if signals() > 0:
-        outcome = wInterrupted
-        break starting
-      if lg.checkEnded(n):
-        outcome = wEnded
-        break starting
-      let s = n.ctl(["status"], 2000, abortAt = 1)
-      if s.aborted:
-        outcome = wInterrupted
-        break starting
-      if s.code == 0:
-        break
-      if getMonoTime() > statusDeadline:
-        outcome = wFailed
-        failure = "logosd did not answer status within " & $(StatusTimeoutMs div 1000) & " s"
-        break starting
-      os.sleep(200)
-    say(
-      "--- logosd answers; waiting for storage, lez_rln, rln, delivery, and blockchain " &
-        "(at most " & $o.startupTimeoutS & " s)"
-    )
-    for (module, instance) in Instances:
-      let (w, text) = n.waitReady(lg, module, instance, deadline)
-      case w
-      of wReady:
-        say(instance & " (" & module & ") is ready (" & elapsed(t0) & ")")
-        if instance == DeliveryInstance:
-          let (dw, dtext) = n.waitDeliveryRunning(lg, deadline)
-          case dw
-          of wReady:
-            say("delivery (" & DeliveryModule & ") is running (" & elapsed(t0) & ")")
-          else:
-            outcome = dw
-            failure = dtext
-            break starting
-      of wStopped:
-        say(
-          instance & " (" & module & ") is stopped: its intent is `stopped`, so logosd " &
-            "leaves it unloaded. Start it with:\n  lcn-node" & n.dirArg & " ctl module start " &
-            module & " --instance " & instance
-        )
-      else:
-        outcome = w
-        failure = text
-        break starting
+  let (outcome, failure) = n.waitAllInstancesReady(c, lg, t0, o.startupTimeoutS)
 
   case outcome
   of wInterrupted:
@@ -1354,21 +1584,63 @@ proc startAndServe(n: Node, c: NodeConfig, o: Opts): int =
 
 # Commands -----------------------------------------------------------------------------
 
+type SavedChoices = object
+  network: NetworkProfile
+  port, blendPort, metricsPort: uint16
+  genesis: string
+  instances: InstanceNames
+
+proc readSavedChoices(dir: string, m: JsonNode): SavedChoices =
+  let ch = m["choices"]
+  let netStr = ch{"network"}.getStr(m{"network"}.getStr("devnet"))
+  let port = ch{"blockchain_port"}.getInt
+  let blendPort = ch{"blend_port"}.getInt
+  let metricsPort = ch{"metrics_port"}.getInt
+  if port <= 0 or port > 65535 or blendPort <= 0 or blendPort > 65535 or
+      metricsPort <= 0 or metricsPort > 65535:
+    die(dir / JsonMarker & " holds no valid ports. Reset the directory.")
+  SavedChoices(
+    network: parseNetwork(netStr),
+    port: uint16(port),
+    blendPort: uint16(blendPort),
+    metricsPort: uint16(metricsPort),
+    genesis: ch{"genesis"}.getStr(""),
+    instances: instancesFromMarker(m),
+  )
+
 proc fingerprintCheck(n: Node, o: Opts): NodeConfig =
   let m = readMarker(n.dir)
-  let port = m["choices"]{"blockchain_port"}.getInt
-  let blendPort = m["choices"]{"blend_port"}.getInt
-  if port <= 0 or port > 65535 or blendPort <= 0 or blendPort > 65535:
-    die(n.dir / JsonMarker & " holds no valid ports. Reset the directory.")
+  let saved = readSavedChoices(n.dir, m)
+  if o.networkGiven and o.network != saved.network:
+    die(
+      "--network is a first-run choice: " & n.dir & " keeps " &
+        networkName(saved.network) & ". lcn-node reset starts again with another."
+    )
   for (given, kept, name) in [
-    (o.port, port, "--blockchain-port"), (o.blendPort, blendPort, "--blend-port")
+    (o.port, int(saved.port), "--blockchain-port"),
+    (o.blendPort, int(saved.blendPort), "--blend-port"),
+    (o.metricsPort, int(saved.metricsPort), "--metrics-port"),
   ]:
     if given > 0 and given != kept:
       die(
         name & " is a first-run choice: " & n.dir & " keeps " & $kept &
           ". lcn-node reset starts again with another."
       )
-  result = configOf(n, uint16(port), uint16(blendPort))
+  if o.genesis.len > 0 and normal(o.genesis) != saved.genesis:
+    die(
+      "--genesis is a first-run choice: " & n.dir & " keeps " &
+        (if saved.genesis.len > 0: saved.genesis else: "built-in/default") &
+        ". lcn-node reset starts again with another."
+    )
+  result = configOf(
+    n,
+    port = saved.port,
+    blendPort = saved.blendPort,
+    metricsPort = saved.metricsPort,
+    network = saved.network,
+    instances = saved.instances,
+    genesisPath = saved.genesis,
+  )
   let fp = fingerprint(result)
   var diffs: seq[string]
   var named = false
@@ -1376,7 +1648,8 @@ proc fingerprintCheck(n: Node, o: Opts): NodeConfig =
     let kept = m["fingerprint"]{key}.getStr
     if kept != fp[key].getStr:
       diffs.add(
-        "  " & label & ": " & kept & " in the directory, " & fp[key].getStr & " in this build"
+        "  " & label & ": " & kept & " in the directory, " & fp[key].getStr &
+          " in this build"
       )
       if key notin EntryNames and key != "permissions_blake3":
         named = true
@@ -1390,8 +1663,10 @@ proc fingerprintCheck(n: Node, o: Opts): NodeConfig =
     die(
       "this build is not the one that made " & n.dir & ":\n" & diffs.join("\n") & only &
         "\nOne data directory, one build: logosd keeps each instance's library, contracts " &
-        "and declaration, and refuses a change (G160). Run the build that made the " &
-        "directory, or reset it (lcn-node" & n.dirArg & " reset; the devnet's state is lost)."
+        "and declaration, and refuses an in-place change (G160). Run `lcn-node" &
+        n.dirArg & " upgrade` to migrate persistent state via `state_transfers` without " &
+        "losing keys/state, run the build that made the directory, or reset it (`lcn-node" &
+        n.dirArg & " reset`; all state is lost)."
     )
 
 proc cmdRun(o: Opts) =
@@ -1428,13 +1703,251 @@ proc cmdRun(o: Opts) =
     c = n.laterRun(c)
   else:
     if st == dsUnfinished:
-      say("lcn-node: " & n.dir & " holds an unfinished first run; it is removed and made again")
+      say(
+        "lcn-node: " & n.dir &
+          " holds an unfinished first run; it is removed and made again"
+      )
       removeEntries(n.dir, lockToo = false)
     c = n.firstRun(o)
   if signals() > 0:
     interruptedBeforeStart()
-  checkPorts(c.port, c.blendPort)
+  checkPorts(c.port, c.blendPort, c.metricsPort, c.network)
   finish(n.startAndServe(c, o))
+
+proc findModuleByName(
+    mods: openArray[LcnAppModule], modName: string
+): (bool, LcnAppModule) =
+  for m in mods:
+    if m.module == modName:
+      return (true, m)
+  (false, LcnAppModule())
+
+proc cmdUpgrade(o: Opts) =
+  ## State-preserving L3 upgrade via `state_transfers` (`mode: "move"`):
+  ## 1. Stop logosd cleanly if running (`daemon stop --wait`).
+  ## 2. Inspect existing `daemon-config.cbor` in `<data-dir>/session`.
+  ## 3. Identify every stateful module whose retained facts (library BLAKE3 hash,
+  ##    contract roots, config declaration, etc.) differ from this build.
+  ## 4. Mint a new generation instance name (`<base>_gN`) and emit a `move`
+  ##    `state_transfers` entry for each changed module.
+  ## 5. Apply via `logosctl daemon config set`, start logosd to execute the atomic
+  ##    state moves and verify all 7 instances reach `ready`, cleanly stop logosd,
+  ##    write the clean post-upgrade config (without already-applied transfers),
+  ##    and update `lcn-node.json`.
+  let n = resolveNode(o)
+  checkSessionPath(n)
+  checkAdx()
+  if classify(n.dir) != dsLater:
+    die(
+      n.dir & " holds no " & JsonMarker &
+        ": nothing to upgrade (run lcn-node first)"
+    )
+  discard lockLauncher(n.dir).valueOr:
+    die(error & ": stop the running launcher before upgrading")
+  installSignals()
+
+  if sessionHeld(n.session):
+    say("lcn-node upgrade: stopping running logosd before applying state_transfers")
+    var runningLg = findDetachedLogosd(n)
+    let clean = n.stopNode(runningLg, 0)
+    if not runningLg.ended or not clean:
+      die("failed to cleanly stop running logosd before upgrade")
+
+  let m = readMarker(n.dir)
+  let saved = readSavedChoices(n.dir, m)
+  let held = n.heldConfig(abortAt = 1)
+  let heldDc = decode(LcnDaemonConfig, held.toOpenArrayByte(0, held.high)).valueOr:
+    die("the session's daemon-config does not decode: " & error)
+  let runtimeId = heldDc.runtime.runtime_instance_id
+  let heldMods = heldDc.modules.get(@[])
+
+  # Discover authoritative active instance names from daemon-config.cbor.
+  var curInstances = saved.instances
+  block discoverActive:
+    let (hS, mS) = findModuleByName(heldMods, StorageModule)
+    if hS: curInstances.storage = mS.instance
+    let (hL, mL) = findModuleByName(heldMods, LezRlnModule)
+    if hL: curInstances.lezRln = mL.instance
+    let (hR, mR) = findModuleByName(heldMods, RlnModule)
+    if hR: curInstances.rln = mR.instance
+    let (hM, mM) = findModuleByName(heldMods, MembershipAllocModule)
+    if hM: curInstances.membershipAlloc = mM.instance
+    let (hD, mD) = findModuleByName(heldMods, DeliveryModule)
+    if hD: curInstances.delivery = mD.instance
+    let (hB, mB) = findModuleByName(heldMods, BlockchainModule)
+    if hB: curInstances.blockchain = mB.instance
+    let (hO, mO) = findModuleByName(heldMods, OpenmetricsModule)
+    if hO: curInstances.openmetrics = mO.instance
+
+  let candCfg = configOf(
+    n,
+    port = saved.port,
+    blendPort = saved.blendPort,
+    metricsPort = saved.metricsPort,
+    network = saved.network,
+    instances = curInstances,
+    runtimeId = runtimeId,
+    genesisPath = saved.genesis,
+  )
+  let candDc = decode(LcnDaemonConfig, candCfg.bytes).valueOr:
+    die("candidate daemon-config does not decode: " & error)
+  let candMods = candDc.modules.get(@[])
+
+  var newInstances = curInstances
+  var transfers: seq[LcnAppStateTransfer] = @[]
+  var upgradedNotes: seq[string] = @[]
+
+  proc checkModule(modName, baseName: string, instField: var string) =
+    let (hasOld, oldMod) = findModuleByName(heldMods, modName)
+    let (hasNew, newMod) = findModuleByName(candMods, modName)
+    if not hasOld or not hasNew:
+      return
+    if factEntry(oldMod) != factEntry(newMod):
+      let nextInst = nextGeneration(baseName, oldMod.instance)
+      instField = nextInst
+      transfers.add(
+        LcnAppStateTransfer(
+          `from`: oldMod.instance,
+          to: nextInst,
+          mode: LcnAppStateTransferModeChoice(
+            kind: LcnAppStateTransferModeChoiceKind.Move
+          ),
+        )
+      )
+      upgradedNotes.add(
+        "  " & modName & ": " & oldMod.instance & " -> " & nextInst &
+          " (state_transfers mode=move)"
+      )
+
+  checkModule(StorageModule, StorageInstance, newInstances.storage)
+  checkModule(LezRlnModule, LezRlnInstance, newInstances.lezRln)
+  checkModule(RlnModule, RlnInstance, newInstances.rln)
+  checkModule(MembershipAllocModule, MembershipAllocInstance, newInstances.membershipAlloc)
+  checkModule(DeliveryModule, DeliveryInstance, newInstances.delivery)
+  checkModule(BlockchainModule, BlockchainInstance, newInstances.blockchain)
+  checkModule(OpenmetricsModule, OpenmetricsInstance, newInstances.openmetrics)
+
+  if transfers.len == 0:
+    say("lcn-node upgrade: all 7 modules match this build; no state_transfers needed")
+    if toStr(candCfg.bytes) != held:
+      let cfg = n.dir / "config" / "daemon-config.cbor"
+      writeAtomically(cfg, toStr(candCfg.bytes))
+      let s = n.ctl(["daemon", "config", "set", "@" & cfg], 60_000, abortAt = 1)
+      if s.code != 0:
+        die("logosctl daemon config set: " & why(s))
+      let setBytes = n.heldConfig()
+      n.writeDiag()
+      writeAtomically(
+        n.dir / JsonMarker,
+        pretty(
+          markerOf(
+            candCfg,
+            n.build,
+            blake3Hex(setBytes.toOpenArrayByte(0, setBytes.high)),
+            genesis = saved.genesis,
+          )
+        ) & "\n",
+      )
+      say("lcn-node upgrade: updated non-retained configuration/paths in place")
+    quit(0)
+
+  say("lcn-node upgrade: migrating " & $transfers.len & " module(s) with state_transfers:")
+  for line in upgradedNotes:
+    say(line)
+
+  let upgradeCfg = configOf(
+    n,
+    port = saved.port,
+    blendPort = saved.blendPort,
+    metricsPort = saved.metricsPort,
+    network = saved.network,
+    instances = newInstances,
+    stateTransfers = transfers,
+    runtimeId = runtimeId,
+    genesisPath = saved.genesis,
+  )
+  let cfgPath = n.dir / "config" / "daemon-config.cbor"
+  writeAtomically(cfgPath, toStr(upgradeCfg.bytes))
+  say("--- applying upgrade daemon-config.cbor via logosctl daemon config set")
+  let setRes = n.ctl(["daemon", "config", "set", "@" & cfgPath], 60_000, abortAt = 1)
+  if setRes.aborted:
+    interruptedBeforeStart()
+  if setRes.code != 0:
+    die("logosctl daemon config set: " & why(setRes))
+
+  checkPorts(upgradeCfg.port, upgradeCfg.blendPort, upgradeCfg.metricsPort, upgradeCfg.network)
+  let t0 = getMonoTime()
+  var lg = startLogosd(n)
+  say(
+    "--- logosd started (pid " & $lg.pid &
+      ") to execute state_transfers and verify all 7 modules reach ready"
+  )
+  let (outcome, failure) = n.waitAllInstancesReady(upgradeCfg, lg, t0, o.startupTimeoutS)
+  if outcome != wReady:
+    if outcome == wInterrupted:
+      say("lcn-node upgrade: " & signalName(firstSignal) & " during upgrade")
+      discard n.stopNode(lg, 1)
+      finish(interruptedStatus())
+    if outcome == wEnded:
+      say("lcn-node upgrade: logosd " & describeStatus(lg.status) & " during upgrade")
+    else:
+      say("lcn-node upgrade: failed: " & failure)
+    say("logs/logosd.err ends:")
+    say(n.logTail())
+    discard n.stopNode(lg, signals())
+    finish(1)
+
+  # Confirm transferred state directories exist under the new generation instance names.
+  for tr in transfers:
+    let dstState = n.session / "state" / "modules" / tr.to
+    if not dirExists(dstState):
+      discard n.stopNode(lg, signals())
+      die(
+        "state_transfers verification failed: expected state directory " & dstState &
+          " does not exist"
+      )
+    say("  verified preserved state directory: session/state/modules/" & tr.to)
+
+  say("--- all 7 modules ready after upgrade; stopping logosd cleanly")
+  let cleanStop = n.stopNode(lg, signals())
+  if not lg.ended or not cleanStop:
+    die("logosd did not stop cleanly after upgrade")
+
+  # Write clean post-upgrade daemon-config (removing already-applied state_transfers)
+  # and update lcn-node.json so normal `lcn-node` runs match immediately.
+  let cleanCfg = configOf(
+    n,
+    port = saved.port,
+    blendPort = saved.blendPort,
+    metricsPort = saved.metricsPort,
+    network = saved.network,
+    instances = newInstances,
+    runtimeId = runtimeId,
+    genesisPath = saved.genesis,
+  )
+  writeAtomically(cfgPath, toStr(cleanCfg.bytes))
+  let clearRes = n.ctl(["daemon", "config", "set", "@" & cfgPath], 60_000, abortAt = 1)
+  if clearRes.code != 0:
+    die("logosctl daemon config set (post-upgrade cleanup): " & why(clearRes))
+
+  let heldAfter = n.heldConfig()
+  n.writeDiag()
+  writeAtomically(
+    n.dir / JsonMarker,
+    pretty(
+      markerOf(
+        cleanCfg,
+        n.build,
+        blake3Hex(heldAfter.toOpenArrayByte(0, heldAfter.high)),
+        genesis = saved.genesis,
+      )
+    ) & "\n",
+  )
+  say(
+    "lcn-node upgrade: complete (" & elapsed(t0) &
+      ") — keys and module state preserved without reset"
+  )
+  finish(0)
 
 proc cmdStop(o: Opts) =
   let n = resolveNode(o)
@@ -1442,16 +1955,7 @@ proc cmdStop(o: Opts) =
     say("lcn-node: no node runs on " & n.session)
     quit(0)
   installSignals()
-  var lg = Logosd(own: false)
-  try:
-    let pid = parseInt(readFile(n.dir / "logs" / "logosd.pid").strip)
-    let args = commandOf(pid).splitWhitespace
-    if args.len > 2 and args[0].extractFilename == "logosd":
-      for i in 1 ..< args.high:
-        if args[i] == "--session-dir" and args[i + 1] == n.session:
-          lg.pid = Pid(pid)
-  except CatchableError:
-    discard
+  var lg = findDetachedLogosd(n)
   if lg.pid <= 0:
     say(
       "lcn-node: logs/logosd.pid names no logosd of this session; the stop cannot " &
@@ -1488,7 +1992,7 @@ proc cmdReset(o: Opts) =
   if sessionHeld(n.session):
     die("a node runs on " & n.session & ": stop it first (lcn-node" & n.dirArg & " stop)")
   say("lcn-node reset removes from " & n.dir & ":")
-  say("  session/ (logosd's session: the devnet's chain and all module state),")
+  say("  session/ (logosd's session: the node's chain and all module state),")
   say("  config/, logs/, " & JsonMarker & ", and the launcher's lock;")
   say("  then the directory itself, if nothing else is left in it.")
   if not o.yes:
@@ -1520,6 +2024,7 @@ proc cmdReset(o: Opts) =
 
 proc parseArgs(): Opts =
   result.startupTimeoutS = DefaultStartupTimeoutS
+  result.network = npDevnet
   let args = commandLineParams()
   var i = 0
   while i < args.len:
@@ -1554,12 +2059,21 @@ proc parseArgs(): Opts =
         result.dataDir = value()
         if result.dataDir.len == 0:
           die("--data-dir needs a directory")
+      of "network":
+        result.network = parseNetwork(value())
+        result.networkGiven = true
       of "startup-timeout":
         result.startupTimeoutS = number(1, 86_400)
       of "blockchain-port":
         result.port = number(1, 65_535)
       of "blend-port":
         result.blendPort = number(1, 65_535)
+      of "metrics-port":
+        result.metricsPort = number(1, 65_535)
+      of "genesis":
+        result.genesis = value()
+        if result.genesis.len == 0:
+          die("--genesis needs a file path")
       of "yes":
         if eq > 0:
           die("--yes takes no value")
@@ -1568,7 +2082,7 @@ proc parseArgs(): Opts =
         die("unknown option " & a & "\n" & Usage)
       result.given.add(key)
     elif result.cmd.len == 0:
-      if a notin ["run", "stop", "ctl", "reset"]:
+      if a notin ["run", "upgrade", "stop", "ctl", "reset"]:
         die("unknown command " & a & "\n" & Usage)
       result.cmd = a
     else:
@@ -1578,14 +2092,22 @@ proc parseArgs(): Opts =
     result.cmd = "run"
   let allowed =
     case result.cmd
-    of "run": @["data-dir", "startup-timeout", "blockchain-port", "blend-port"]
-    of "reset": @["data-dir", "yes"]
-    else: @["data-dir"]
+    of "run":
+      @[
+        "data-dir", "network", "startup-timeout", "blockchain-port", "blend-port",
+        "metrics-port", "genesis",
+      ]
+    of "upgrade": @["data-dir", "network", "startup-timeout"]
+    of "reset": @["data-dir", "network", "yes"]
+    else: @["data-dir", "network"]
   for k in result.given:
     if k notin allowed:
       die("--" & k & " is not an option of " & result.cmd)
   if result.port > 0 and result.port == result.blendPort:
     die("--blockchain-port and --blend-port must differ")
+  if result.metricsPort > 0 and
+      (result.metricsPort == result.port or result.metricsPort == result.blendPort):
+    die("--metrics-port must differ from --blockchain-port and --blend-port")
 
 proc main() =
   dieName = "lcn-node"
@@ -1593,6 +2115,7 @@ proc main() =
   try:
     case o.cmd
     of "run": cmdRun(o)
+    of "upgrade": cmdUpgrade(o)
     of "stop": cmdStop(o)
     of "ctl": cmdCtl(o)
     of "reset": cmdReset(o)

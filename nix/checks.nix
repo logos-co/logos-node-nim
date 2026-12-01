@@ -8,6 +8,7 @@ let
   inherit (packages)
     lcn-node
     lcn-pack
+    pack-all
     lcn-pkg
     logosd
     logosctl
@@ -30,6 +31,7 @@ in
         nativeBuildInputs = [
           pkgs.bash
           pkgs.coreutils
+          pkgs.curl
           pkgs.jq
           pkgs.gnugrep
           pkgs.gnused
@@ -45,6 +47,7 @@ in
         # [G58] Short path under /tmp/lcn so unix socket sun_path stays well under 79 bytes.
         rm -rf /tmp/lcn/e2e
         mkdir -p /tmp/lcn/e2e
+        export LCN_NODE_PKG="${lcn-node}"
         export LCN_NODE_BIN="${lcn-node}/bin/lcn-node"
         export LCN_E2E_DIR="/tmp/lcn/e2e"
         bash "${../tests/e2e_full_node.sh}" 2>&1 | tee "$out"
@@ -56,6 +59,7 @@ in
         nativeBuildInputs = [
           pkgs.bash
           pkgs.coreutils
+          pkgs.curl
           pkgs.jq
           pkgs.gnugrep
           pkgs.gnused
@@ -100,6 +104,7 @@ in
         export LCN_LOGOSCTL_BIN="${logosctl}/bin/logosctl"
         export LCN_PKG_BIN="${lcn-pkg}/bin/lcn-pkg"
         export LCN_PACK_BIN="${lcn-pack}/bin/lcn-pack"
+        export LCN_PACK_ALL_BIN="${pack-all}/bin/pack-all"
         export LCN_PKG_E2E_DIR="/tmp/lcn/pkg"
         bash "${../tests/e2e_packaged_node.sh}" 2>&1 | tee "$out"
       '';

@@ -1,30 +1,44 @@
 #!/usr/bin/env bash
-# Full 5-module E2E verification for lcn-node (Wave 4 Step N-6a):
-#   Storage + LEZ RLN + RLN + Delivery + Blockchain under one logosd.
+# Full 7-module E2E verification for lcn-node v0.4.1:
+#   Storage + LEZ RLN + RLN + Membership Allocation Client + Delivery
+#   + Blockchain + OpenMetrics under one logosd.
 #
 # Verifies:
-#   1. First run startup: all 5 modules `ready`, delivery `node_state == "running"`,
-#      and 6 Module Hosts running (5 modules + lcn_call).
+#   1. First run startup: all 7 modules `ready`, delivery `node_state == "running"`,
+#      and 8 Module Hosts running (7 modules + lcn_call).
 #   2. Storage: 64 KiB upload/download byte-for-byte round-trip.
 #   3. LEZ RLN: `wallet_status` succeeds offline (no external network).
 #   4. RLN: `get_memberships` on devnet registry succeeds.
-#   5. Delivery: `node_info` (`rln-mounted == true`, `peer-id`, loopback `multiaddrs`),
+#   5. Membership Allocation Client: `peer_id` succeeds & persists `allocation_node.key` (0600).
+#   6. Delivery: `node_info` (`rln-mounted == true`, `peer-id`, loopback `multiaddrs`),
 #      `subscribe`, and `send` (triggering `delivery -> rln` route).
-#   6. Blockchain: `node_info`, `cryptarchia_info` (`height > 0`), `known_addresses`
+#   7. Blockchain: `node_info`, `cryptarchia_info` (`height > 0`), `known_addresses`
 #      (5 devnet addresses), `balance`, and `chain_progress` event subscription.
-#   7. Routes: `route ls` confirms active `rln -> lez_rln` and `delivery -> rln` routes.
-#   8. Loopback-only sockets: every bound/listening TCP/UDP socket is on loopback.
-#   9. Graceful SIGINT stop (W3-S preparations, exit 0, 0 Module Hosts left).
-#  10. Restart persistence: same keystore, storage CID still present, chain height >= H1,
-#      all 5 modules resumed cleanly, and clean SIGINT stop.
+#   8. OpenMetrics: `get_info`, `scrape`, and live HTTP `GET /health` & `GET /metrics`
+#      on `127.0.0.1:<metrics_port>`, asserting metrics from `blockchain`, `storage`,
+#      and `delivery` with authoritative `module="..."` labels + `# EOF`.
+#   9. Routes: `route ls` confirms active `rln -> lez_rln`, `delivery -> rln`, and
+#      `openmetrics -> {blockchain, storage, delivery}` routes.
+#  10. Loopback-only sockets: every bound/listening TCP/UDP socket is on loopback.
+#  11. Graceful SIGINT stop (W3-S preparations, exit 0, 0 Module Hosts left).
+#  12. Restart persistence: same keystore, same membership_alloc peer_id, storage CID
+#      still present, chain height >= H1, all 7 modules resumed cleanly.
+#  13. State-preserving `lcn-node upgrade` (L3 `state_transfers`): simulated storage
+#      module binary update -> refused on normal `run` recommending `upgrade` ->
+#      `lcn-node upgrade` moves state to `storage_g2`, preserves canary & CID,
+#      rewrites openmetrics target provider, and starts cleanly!
 
 set -euo pipefail
 
 LN="${LCN_NODE_BIN:?set LCN_NODE_BIN to bin/lcn-node}"
+PKG="${LCN_NODE_PKG:-$(dirname "$(dirname "$LN")")}"
+INNER="$PKG/libexec/lcn-node"
 WORK="${LCN_E2E_DIR:-/tmp/lcn/e2e}"
 NODE_DIR="$WORK/node"
 RLN_REG="logos:devnet:0000000000000000000000000000000000000000000000000000000000000001"
 T0=$SECONDS
+
+case "$(uname -s)" in Darwin) EXT=dylib ;; *) EXT=so ;; esac
 
 step() { printf '\n=== [+%ds] %s ===\n' "$((SECONDS - T0))" "$*"; }
 die() { echo "E2E FAIL: $*" >&2; exit 1; }
@@ -35,6 +49,15 @@ sha256_file() {
   else
     shasum -a 256 "$1" | awk '{print $1}'
   fi
+}
+
+wrapped() {
+  local v
+  v=$(sed -n "s/^export $1='\(.*\)'\$/\1/p" "$LN" | head -1)
+  if [ -z "$v" ]; then
+    v=$(sed -n "s/^export $1=\${$1-'\(.*\)'}\$/\1/p" "$LN" | head -1)
+  fi
+  printf '%s' "$v"
 }
 
 LPID=""
@@ -123,11 +146,12 @@ stop_node() {
 }
 
 check_all_ready() {
+  local storage_inst="${1:-storage}"
   local ls_json states inst
   ls_json=$(ctl module ls)
   states=$(printf '%s' "$ls_json" | jq -r '.result.modules[] | "\(.instance)=\(.state)"' | tr '\n' ' ')
   echo "  module ls: $states"
-  for inst in storage lez_rln rln delivery blockchain; do
+  for inst in "$storage_inst" lez_rln rln membership_alloc delivery blockchain openmetrics; do
     case " $states " in
       *" ${inst}=ready "*) ;;
       *) die "instance $inst is not ready ($states)" ;;
@@ -142,8 +166,8 @@ check_all_ready() {
 mkdir -p "$WORK"
 rm -rf "$NODE_DIR"
 
-# --- 1. Start fresh 5-module node ---------------------------------------------
-step "1. Start 5-module lcn-node in fresh data directory ($NODE_DIR)"
+# --- 1. Start fresh 7-module node ---------------------------------------------
+step "1. Start 7-module lcn-node in fresh data directory ($NODE_DIR)"
 OUT1="$WORK/run1.out"
 "$LN" --data-dir "$NODE_DIR" >"$OUT1" 2>&1 &
 LPID=$!
@@ -154,7 +178,7 @@ echo "  logosd pid=$LP1"
 check_all_ready
 hcount=$(hosts | wc -w | tr -d ' ')
 echo "  Module Hosts ($hcount): $(hosts)"
-[ "$hcount" -eq 6 ] || die "expected 6 Module Hosts (5 modules + lcn_call), got $hcount"
+[ "$hcount" -eq 8 ] || die "expected 8 Module Hosts (7 modules + lcn_call), got $hcount"
 
 # --- 2. Storage upload/download round-trip ------------------------------------
 step "2. Storage: 64 KiB upload/download round-trip"
@@ -206,8 +230,18 @@ printf '%s' "$mem_val" | jq -e '.memberships | type == "array"' >/dev/null ||
 r_roots=$(ctl call rln_module get_valid_roots "registry_id=$RLN_REG" || true)
 echo "  rln get_valid_roots (offline expected failure): $r_roots"
 
-# --- 5. Delivery: node_info + subscribe + send (triggers delivery -> rln) -----
-step "5. Delivery: node_info, subscribe, send"
+# --- 5. Membership Allocation Client: peer_id ---------------------------------
+step "5. Membership Allocation Client: peer_id"
+r=$(ctl call membership_allocation_client_module peer_id)
+echo "  membership_alloc peer_id: $r"
+[ "$(printf '%s' "$r" | jq -r .status)" = "ok" ] || die "membership_alloc peer_id failed: $r"
+MAC_PEER_ID=$(printf '%s' "$r" | jq -r '.result.peer_id // empty')
+[ -n "$MAC_PEER_ID" ] || die "membership_alloc peer_id empty: $r"
+[ -f "$NODE_DIR/session/state/modules/membership_alloc/allocation_node.key" ] ||
+  die "missing allocation_node.key in membership_alloc state dir"
+
+# --- 6. Delivery: node_info + subscribe + send (triggers delivery -> rln) -----
+step "6. Delivery: node_info, subscribe, send"
 r=$(ctl call delivery_module node_info field=rln-mounted)
 echo "  rln-mounted: $r"
 [ "$(printf '%s' "$r" | jq -r .result.value)" = "true" ] || die "delivery rln-mounted is not true: $r"
@@ -239,8 +273,8 @@ else
   die "unexpected delivery send result: $r"
 fi
 
-# --- 6. Blockchain: node_info, height > 0, known_addresses, balance, events ---
-step "6. Blockchain: node_info, cryptarchia_info (height > 0), wallet, chain_progress"
+# --- 7. Blockchain: node_info, height > 0, known_addresses, balance, events ---
+step "7. Blockchain: node_info, cryptarchia_info (height > 0), wallet, chain_progress"
 r=$(ctl call blockchain_module node_info)
 echo "  node_info: $r"
 [ "$(printf '%s' "$r" | jq -r .status)" = "ok" ] || die "blockchain node_info failed: $r"
@@ -278,19 +312,43 @@ ev_count=$("$LN" --data-dir "$NODE_DIR" ctl --json --timeout 120000 \
 echo "  chain_progress events in 15s: $ev_count"
 [ "$ev_count" -gt 0 ] || die "received 0 chain_progress events in 15s"
 
-# --- 7. Verify inter-module routes (rln -> lez_rln, delivery -> rln) ----------
-step "7. Verify route ls: rln -> lez_rln and delivery -> rln"
+# --- 8. OpenMetrics: get_info, HTTP /health & /metrics ------------------------
+step "8. OpenMetrics: get_info, scrape, HTTP /health & /metrics (blockchain, storage, delivery)"
+r=$(ctl call openmetrics_module get_info)
+echo "  openmetrics get_info: $r"
+[ "$(printf '%s' "$r" | jq -r '.result.running')" = "true" ] || die "openmetrics not running: $r"
+[ "$(printf '%s' "$r" | jq -r '.result.listen_host')" = "127.0.0.1" ] || die "openmetrics not bound to 127.0.0.1: $r"
+OM_PORT=$(printf '%s' "$r" | jq -r '.result.port')
+[ "$OM_PORT" -gt 0 ] || die "openmetrics port invalid: $r"
+
+HEALTH=$(curl -fsS "http://127.0.0.1:${OM_PORT}/health")
+echo "  GET /health -> $HEALTH"
+[ "$HEALTH" = "ok" ] || die "unexpected /health body: '$HEALTH'"
+
+METRICS="$WORK/metrics.txt"
+curl -fsS "http://127.0.0.1:${OM_PORT}/metrics" >"$METRICS"
+head -n 20 "$METRICS" | sed 's/^/    /'
+grep -q 'module="blockchain"' "$METRICS" || die "missing module=\"blockchain\" metrics in /metrics"
+grep -q 'module="storage"' "$METRICS" || die "missing module=\"storage\" metrics in /metrics"
+grep -q 'module="delivery"' "$METRICS" || die "missing module=\"delivery\" metrics in /metrics"
+tail -n 1 "$METRICS" | grep -qx '# EOF' || die "/metrics missing trailing '# EOF'"
+echo "  verified HTTP /health and /metrics serve blockchain, storage, and delivery series!"
+
+# --- 9. Verify inter-module routes --------------------------------------------
+step "9. Verify route ls: rln -> lez_rln, delivery -> rln, openmetrics -> {blockchain, storage, delivery}"
 found_rln_lez=0
 found_del_rln=0
+found_om_bc=0
+found_om_st=0
+found_om_del=0
 for i in $(seq 1 30); do
   routes_json=$(ctl route ls)
-  if printf '%s' "$routes_json" | jq -e '.result.routes[] | select(.consumer.module_instance_id == "rln" and .instance == "lez_rln")' >/dev/null; then
-    found_rln_lez=1
-  fi
-  if printf '%s' "$routes_json" | jq -e '.result.routes[] | select(.consumer.module_instance_id == "delivery" and .instance == "rln")' >/dev/null; then
-    found_del_rln=1
-  fi
-  if [ "$found_rln_lez" -eq 1 ] && [ "$found_del_rln" -eq 1 ]; then
+  printf '%s' "$routes_json" | jq -e '.result.routes[] | select(.consumer.module_instance_id == "rln" and .instance == "lez_rln")' >/dev/null && found_rln_lez=1
+  printf '%s' "$routes_json" | jq -e '.result.routes[] | select(.consumer.module_instance_id == "delivery" and .instance == "rln")' >/dev/null && found_del_rln=1
+  printf '%s' "$routes_json" | jq -e '.result.routes[] | select(.consumer.module_instance_id == "openmetrics" and .instance == "blockchain")' >/dev/null && found_om_bc=1
+  printf '%s' "$routes_json" | jq -e '.result.routes[] | select(.consumer.module_instance_id == "openmetrics" and .instance == "storage")' >/dev/null && found_om_st=1
+  printf '%s' "$routes_json" | jq -e '.result.routes[] | select(.consumer.module_instance_id == "openmetrics" and .instance == "delivery")' >/dev/null && found_om_del=1
+  if [ "$found_rln_lez" -eq 1 ] && [ "$found_del_rln" -eq 1 ] && [ "$found_om_bc" -eq 1 ] && [ "$found_om_st" -eq 1 ] && [ "$found_om_del" -eq 1 ]; then
     break
   fi
   sleep 0.5
@@ -298,10 +356,13 @@ done
 printf '%s\n' "$routes_json" | jq -r '.result.routes[] | "  \(.consumer.module_instance_id) -> \(.instance) (\(.module)) state=\(.state)"'
 [ "$found_rln_lez" -eq 1 ] || die "route rln -> lez_rln not found in route ls"
 [ "$found_del_rln" -eq 1 ] || die "route delivery -> rln not found in route ls"
-echo "  verified both rln -> lez_rln and delivery -> rln routes"
+[ "$found_om_bc" -eq 1 ] || die "route openmetrics -> blockchain not found in route ls"
+[ "$found_om_st" -eq 1 ] || die "route openmetrics -> storage not found in route ls"
+[ "$found_om_del" -eq 1 ] || die "route openmetrics -> delivery not found in route ls"
+echo "  verified all 5 inter-module Runtime routes"
 
-# --- 8. Loopback-only socket check --------------------------------------------
-step "8. Loopback-only socket check"
+# --- 10. Loopback-only socket check -------------------------------------------
+step "10. Loopback-only socket check"
 if [ "$(uname -s)" = "Linux" ] && command -v ss >/dev/null 2>&1; then
   tcp_out=$(ss -H -tln)
   udp_out=$(ss -H -uln)
@@ -309,28 +370,28 @@ if [ "$(uname -s)" = "Linux" ] && command -v ss >/dev/null 2>&1; then
   printf '%s\n' "$tcp_out" | sed 's/^/    /'
   echo "  UDP sockets:"
   printf '%s\n' "$udp_out" | sed 's/^/    /'
-  # Every TCP listener must be loopback-only (zero 0.0.0.0 / [::] listeners).
   bad_tcp=$(printf '%s\n' "$tcp_out" | awk '{print $4}' | grep -v -E '^(127\.0\.0\.1:|\[::1\]:|::1:)' || true)
   if [ -n "$bad_tcp" ]; then
     die "non-loopback TCP listener(s) bound: $bad_tcp"
   fi
-  # Every configured service listener port must be bound to 127.0.0.1 (never 0.0.0.0).
   bc_port=$(jq -r .choices.blockchain_port "$NODE_DIR/lcn-node.json")
   del_tcp=$(printf '%s' "$maddrs" | sed -n 's|.*/ip4/127\.0\.0\.1/tcp/\([0-9][0-9]*\)/.*|\1|p')
   del_quic=$(printf '%s' "$maddrs" | sed -n 's|.*/ip4/127\.0\.0\.1/udp/\([0-9][0-9]*\)/quic-v1/.*|\1|p')
   printf '%s\n' "$udp_out" | awk '{print $4}' | grep -qx "127.0.0.1:${bc_port}" ||
     die "blockchain swarm UDP port $bc_port not bound on 127.0.0.1"
+  printf '%s\n' "$tcp_out" | awk '{print $4}' | grep -qx "127.0.0.1:${OM_PORT}" ||
+    die "openmetrics TCP port $OM_PORT not bound on 127.0.0.1"
   [ -n "$del_tcp" ] && printf '%s\n' "$tcp_out" | awk '{print $4}' | grep -qx "127.0.0.1:${del_tcp}" ||
     die "delivery TCP port ${del_tcp:-?} not bound on 127.0.0.1"
   [ -n "$del_quic" ] && printf '%s\n' "$udp_out" | awk '{print $4}' | grep -qx "127.0.0.1:${del_quic}" ||
     die "delivery QUIC UDP port ${del_quic:-?} not bound on 127.0.0.1"
-  echo "  verified: all TCP listeners and configured UDP service ports are loopback-only (127.0.0.1)"
+  echo "  verified: all TCP listeners (including openmetrics) and UDP service ports are loopback-only (127.0.0.1)"
 else
   echo "  (non-Linux or ss unavailable; skipping ss socket check)"
 fi
 
-# --- 9. Graceful SIGINT stop (W3-S preparations, 0 Module Hosts left) ---------
-step "9. Graceful SIGINT stop"
+# --- 11. Graceful SIGINT stop (W3-S preparations, 0 Module Hosts left) --------
+step "11. Graceful SIGINT stop"
 KS_HASH=$(sha256_file "$NODE_DIR/session/state/modules/blockchain/keystore.yaml")
 H_BEFORE_STOP=$(ctl call blockchain_module cryptarchia_info | jq -r '.result.height')
 stop_node "$OUT1"
@@ -339,8 +400,8 @@ grep -q -- "--- daemon stop --wait" "$OUT1" || die "expected W3-S daemon stop --
 ! grep -q "lcn-node: SIGTERM to logosd" "$OUT1" || die "unexpected SIGTERM escalation during clean stop"
 echo "  stopped cleanly (exit 0, 0 Module Hosts, height=$H_BEFORE_STOP, keystore=$KS_HASH)"
 
-# --- 10. Restart persistence --------------------------------------------------
-step "10. Restart persistence on same data directory"
+# --- 12. Restart persistence --------------------------------------------------
+step "12. Restart persistence on same data directory"
 OUT2="$WORK/run2.out"
 "$LN" --data-dir "$NODE_DIR" >"$OUT2" 2>&1 &
 LPID=$!
@@ -353,13 +414,115 @@ check_all_ready
 KS_HASH2=$(sha256_file "$NODE_DIR/session/state/modules/blockchain/keystore.yaml")
 [ "$KS_HASH" = "$KS_HASH2" ] || die "keystore hash changed across restart"
 
+MAC_PEER_ID2=$(ctl call membership_allocation_client_module peer_id | jq -r '.result.peer_id')
+[ "$MAC_PEER_ID" = "$MAC_PEER_ID2" ] || die "membership_alloc peer_id changed across restart"
+
 r=$(ctl call storage_module storage.download_init "cid=$CID" local=true)
 [ "$(printf '%s' "$r" | jq -r .status)" = "ok" ] || die "storage lost CID $CID across restart: $r"
 
 H_AFTER=$(ctl call blockchain_module cryptarchia_info | jq -r '.result.height')
-echo "  restart height=$H_AFTER (before stop: $H_BEFORE_STOP)"
+echo "  restart height=$H_AFTER (before stop: $H_BEFORE_STOP), peer_id=$MAC_PEER_ID2"
 [ "$H_AFTER" -ge "$H_BEFORE_STOP" ] || die "chain height regressed across restart ($H_AFTER < $H_BEFORE_STOP)"
 
 stop_node "$OUT2"
+
+# --- 13. State-preserving `lcn-node upgrade` (L3 state_transfers) -------------
+step "13. State-preserving 'lcn-node upgrade' via state_transfers (storage -> storage_g2)"
+printf 'v041-state-transfer-canary' >"$NODE_DIR/session/state/modules/storage/upgrade_canary.txt"
+
+P_LOGOSD=$(wrapped LCN_NODE_LOGOSD)
+P_LOGOSCTL=$(wrapped LCN_NODE_LOGOSCTL)
+P_KEYGEN=$(wrapped LCN_NODE_KEYGEN)
+P_HOST="${LCN_NODE_MODULE_HOST:-$(wrapped LCN_NODE_MODULE_HOST)}"
+P_SPKG=$(wrapped LCN_NODE_STORAGE_MODULE)
+P_LRPKG=$(wrapped LCN_NODE_LEZ_RLN_MODULE)
+P_RPKG=$(wrapped LCN_NODE_RLN_MODULE)
+P_MPKG=$(wrapped LCN_NODE_MEMBERSHIP_ALLOC_MODULE)
+P_DPKG=$(wrapped LCN_NODE_DELIVERY_MODULE)
+P_BPKG=$(wrapped LCN_NODE_BLOCKCHAIN_MODULE)
+P_OPKG=$(wrapped LCN_NODE_OPENMETRICS_MODULE)
+P_BDEP=$(wrapped LCN_NODE_BLOCKCHAIN_DEPLOYMENT)
+P_BSCFG=$(wrapped LCN_NODE_BLOCKCHAIN_STANDALONE_CFG)
+P_SFETCH=$(wrapped LCN_NODE_STORAGE_FETCH_CDDL)
+P_MSRC=$(wrapped LCN_NODE_METRICS_SOURCE_CDDL)
+
+cp -R "$P_SPKG" "$WORK/storage-v2"
+chmod -R u+w "$WORK/storage-v2"
+# Append a harmless NUL byte to change BLAKE3-256 digest while preserving valid ELF image.
+printf '\0' >>"$WORK/storage-v2/lib/liblogos_storage_module.$EXT"
+
+run_upgraded() {
+  env \
+    LCN_NODE_LOGOSD="$P_LOGOSD" \
+    LCN_NODE_LOGOSCTL="$P_LOGOSCTL" \
+    LCN_NODE_KEYGEN="$P_KEYGEN" \
+    LCN_NODE_MODULE_HOST="$P_HOST" \
+    LCN_NODE_STORAGE_MODULE="$WORK/storage-v2" \
+    LCN_NODE_LEZ_RLN_MODULE="$P_LRPKG" \
+    LCN_NODE_RLN_MODULE="$P_RPKG" \
+    LCN_NODE_MEMBERSHIP_ALLOC_MODULE="$P_MPKG" \
+    LCN_NODE_DELIVERY_MODULE="$P_DPKG" \
+    LCN_NODE_BLOCKCHAIN_MODULE="$P_BPKG" \
+    LCN_NODE_OPENMETRICS_MODULE="$P_OPKG" \
+    LCN_NODE_BLOCKCHAIN_DEPLOYMENT="$P_BDEP" \
+    LCN_NODE_BLOCKCHAIN_STANDALONE_CFG="$P_BSCFG" \
+    LCN_NODE_STORAGE_FETCH_CDDL="$P_SFETCH" \
+    LCN_NODE_METRICS_SOURCE_CDDL="$P_MSRC" \
+    "$INNER" "$@"
+}
+
+# Normal run MUST refuse mismatched binary and recommend `lcn-node ... upgrade`.
+MISMATCH_OUT="$WORK/mismatch.out"
+mismatch_rc=0
+run_upgraded --data-dir "$NODE_DIR" >"$MISMATCH_OUT" 2>&1 || mismatch_rc=$?
+[ "$mismatch_rc" -eq 1 ] || die "expected mismatched run exit 1, got $mismatch_rc"
+grep -q "upgrade" "$MISMATCH_OUT" || die "mismatch message did not recommend upgrade: $(cat "$MISMATCH_OUT")"
+echo "  mismatched run refused (exit 1) and recommended lcn-node upgrade"
+
+# Run `lcn-node upgrade` to migrate storage -> storage_g2 with state_transfers (mode=move).
+UPG_OUT="$WORK/upgrade.out"
+run_upgraded --data-dir "$NODE_DIR" upgrade >"$UPG_OUT" 2>&1 || { cat "$UPG_OUT"; die "lcn-node upgrade failed"; }
+cat "$UPG_OUT" | sed 's/^/  /'
+grep -q "storage_module: storage -> storage_g2 (state_transfers mode=move)" "$UPG_OUT" ||
+  die "upgrade output missing storage -> storage_g2 transfer line"
+[ "$(jq -r .instances.storage "$NODE_DIR/lcn-node.json")" = "storage_g2" ] ||
+  die "lcn-node.json instances.storage not updated to storage_g2"
+[ "$(cat "$NODE_DIR/session/state/modules/storage_g2/upgrade_canary.txt")" = "v041-state-transfer-canary" ] ||
+  die "state_transfers did not preserve upgrade_canary.txt in storage_g2"
+
+# Start normally with the upgraded build and verify storage CID + openmetrics scrape!
+OUT3="$WORK/run3.out"
+env \
+  LCN_NODE_LOGOSD="$P_LOGOSD" \
+  LCN_NODE_LOGOSCTL="$P_LOGOSCTL" \
+  LCN_NODE_KEYGEN="$P_KEYGEN" \
+  LCN_NODE_MODULE_HOST="$P_HOST" \
+  LCN_NODE_STORAGE_MODULE="$WORK/storage-v2" \
+  LCN_NODE_LEZ_RLN_MODULE="$P_LRPKG" \
+  LCN_NODE_RLN_MODULE="$P_RPKG" \
+  LCN_NODE_MEMBERSHIP_ALLOC_MODULE="$P_MPKG" \
+  LCN_NODE_DELIVERY_MODULE="$P_DPKG" \
+  LCN_NODE_BLOCKCHAIN_MODULE="$P_BPKG" \
+  LCN_NODE_OPENMETRICS_MODULE="$P_OPKG" \
+  LCN_NODE_BLOCKCHAIN_DEPLOYMENT="$P_BDEP" \
+  LCN_NODE_BLOCKCHAIN_STANDALONE_CFG="$P_BSCFG" \
+  LCN_NODE_STORAGE_FETCH_CDDL="$P_SFETCH" \
+  LCN_NODE_METRICS_SOURCE_CDDL="$P_MSRC" \
+  "$INNER" --data-dir "$NODE_DIR" >"$OUT3" 2>&1 &
+LPID=$!
+await_ready "$OUT3" 300
+LP3=$(logosd_pid)
+LOGOSD_PIDS+=("$LP3")
+check_all_ready storage_g2
+
+r=$(ctl call storage_module storage.download_init "cid=$CID" local=true --instance storage_g2)
+[ "$(printf '%s' "$r" | jq -r .status)" = "ok" ] || die "upgraded storage_g2 lost CID $CID: $r"
+
+curl -fsS "http://127.0.0.1:${OM_PORT}/metrics" >"$WORK/metrics3.txt"
+grep -q 'module="storage"' "$WORK/metrics3.txt" ||
+  die "openmetrics failed to scrape upgraded storage_g2 instance"
+echo "  verified post-upgrade storage_g2 serves preserved CID & openmetrics scrapes it!"
+
+stop_node "$OUT3"
 echo ""
 echo "E2E_FULL_NODE_ALL_OK (total $((SECONDS - T0))s)"

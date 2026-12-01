@@ -1,5 +1,5 @@
 {
-  description = "lcn-node: one-command 5-module Logos Core devnet node (Storage, LEZ RLN, RLN, Delivery, Blockchain) under logosd";
+  description = "lcn-node: one-command 7-module Logos Core node (Storage, LEZ RLN, RLN, Membership Alloc, Delivery, Blockchain, OpenMetrics) under logosd";
 
   inputs = {
     logos-sdk-common.url = "github:logos-co/logos-sdk-common";
@@ -24,6 +24,10 @@
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logosd-nim.follows = "logosd-nim";
     };
+    logos-sdk-cpp = {
+      url = "github:logos-co/logos-sdk-cpp";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+    };
     nixpkgs.follows = "logos-sdk-common/nixpkgs";
 
     logos-storage-nim = {
@@ -43,6 +47,14 @@
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logos-sdk-rust.follows = "logos-sdk-rust";
     };
+    logos-membership-allocation-client = {
+      url = "github:dlipicar/logos-membership-allocation-client-module/logos-core-module?dir=logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
+      inputs.logos-sdk-rust.follows = "logos-sdk-rust";
+    };
     logos-delivery = {
       url = "github:dlipicar/logos-delivery/logos-core-module?dir=logos_module";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
@@ -56,6 +68,17 @@
       inputs.logosd-nim.follows = "logosd-nim";
       inputs.logos-sdk-rust.follows = "logos-sdk-rust";
     };
+    logos-openmetrics = {
+      url = "github:dlipicar/openmetrics-module/logos-core-module?dir=logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-cpp.follows = "logos-sdk-cpp";
+      inputs.logos-sdk-common-core.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim-core.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logos-sdk-common-daemon.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
+    };
   };
 
   outputs =
@@ -67,11 +90,14 @@
       logos-core-nim,
       logosd-nim,
       logos-sdk-rust,
+      logos-sdk-cpp,
       logos-storage-nim,
       logos-lez-rln,
       logos-rln,
+      logos-membership-allocation-client,
       logos-delivery,
       logos-blockchain,
+      logos-openmetrics,
     }:
     let
       lib = nixpkgs.lib;
@@ -99,6 +125,7 @@
         (oneSdk "logos-sdk-common" logos-sdk-common "logos-sdk-rust" logos-sdk-rust)
         (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-sdk-rust" logos-sdk-rust)
         (oneSdk "logosd-nim" logosd-nim "logos-sdk-rust" logos-sdk-rust)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-sdk-cpp" logos-sdk-cpp)
         (oneSdk "logos-sdk-common" logos-sdk-common "logos-storage-nim" logos-storage-nim)
         (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-storage-nim" logos-storage-nim)
         (oneSdk "logos-sdk-common" logos-sdk-common "logos-lez-rln" logos-lez-rln)
@@ -107,6 +134,21 @@
         (oneSdk "logos-sdk-common" logos-sdk-common "logos-rln" logos-rln)
         (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-rln" logos-rln)
         (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-rln" logos-rln)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-membership-allocation-client"
+          logos-membership-allocation-client
+        )
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-membership-allocation-client"
+          logos-membership-allocation-client
+        )
+        (oneSdk "logos-core-nim" logos-core-nim "logos-membership-allocation-client"
+          logos-membership-allocation-client
+        )
+        (oneSdk "logosd-nim" logosd-nim "logos-membership-allocation-client"
+          logos-membership-allocation-client
+        )
+        (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-membership-allocation-client"
+          logos-membership-allocation-client
+        )
         (oneSdk "logos-sdk-common" logos-sdk-common "logos-delivery" logos-delivery)
         (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-delivery" logos-delivery)
         (oneSdk "logos-sdk-common" logos-sdk-common "logos-blockchain" logos-blockchain)
@@ -114,6 +156,10 @@
         (oneSdk "logos-core-nim" logos-core-nim "logos-blockchain" logos-blockchain)
         (oneSdk "logosd-nim" logosd-nim "logos-blockchain" logos-blockchain)
         (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-blockchain" logos-blockchain)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-openmetrics" logos-openmetrics)
+        (oneSdk "logos-sdk-cpp" logos-sdk-cpp "logos-openmetrics" logos-openmetrics)
+        (oneSdk "logos-core-nim" logos-core-nim "logos-openmetrics" logos-openmetrics)
+        (oneSdk "logosd-nim" logosd-nim "logos-openmetrics" logos-openmetrics)
       ];
 
       packagesBySystem = forAllSystems (
@@ -128,8 +174,10 @@
             logos-storage-nim
             logos-lez-rln
             logos-rln
+            logos-membership-allocation-client
             logos-delivery
             logos-blockchain
+            logos-openmetrics
             ;
         }
       );
@@ -147,7 +195,7 @@
           default = {
             type = "app";
             program = "${p.lcn-node}/bin/lcn-node";
-            meta.description = "Run a local 5-module Logos Core devnet node under logosd";
+            meta.description = "Run a 7-module Logos Core devnet or Testnet v0.4 node under logosd";
           };
           logosctl = {
             type = "app";
@@ -162,7 +210,12 @@
           lcn-pack = {
             type = "app";
             program = "${p.lcn-pack}/bin/lcn-pack";
-            meta.description = "Stage real node modules for lcn-pkg and build packaged-node daemon configs";
+            meta.description = "Stage/pack node modules and build packaged-node daemon configs";
+          };
+          pack-all = {
+            type = "app";
+            program = "${p.pack-all}/bin/pack-all";
+            meta.description = "Package all 6 non-Storage Testnet v0.4 modules into signed .lgx archives";
           };
         }
       );

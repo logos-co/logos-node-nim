@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Ported 18-case launcher lifecycle check suite for lcn-node L2
-# (5 modules: storage, lez_rln, rln, delivery, blockchain; W3-S orchestrated stop).
+# Ported 19-case launcher lifecycle check suite for lcn-node L3
+# (7 modules: storage, lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics;
+# W3-S orchestrated stop + state-preserving `lcn-node upgrade`).
 #
 # Environment:
 #   LCN_NODE_PKG   path to built lcn-node package (contains bin/lcn-node, libexec/lcn-node)
@@ -48,13 +49,16 @@ P_HOST="${LCN_NODE_MODULE_HOST:-$(wrapped LCN_NODE_MODULE_HOST)}"
 P_SPKG=$(wrapped LCN_NODE_STORAGE_MODULE)
 P_LRPKG=$(wrapped LCN_NODE_LEZ_RLN_MODULE)
 P_RPKG=$(wrapped LCN_NODE_RLN_MODULE)
+P_MPKG=$(wrapped LCN_NODE_MEMBERSHIP_ALLOC_MODULE)
 P_DPKG=$(wrapped LCN_NODE_DELIVERY_MODULE)
 P_BPKG=$(wrapped LCN_NODE_BLOCKCHAIN_MODULE)
+P_OPKG=$(wrapped LCN_NODE_OPENMETRICS_MODULE)
 P_BDEP=$(wrapped LCN_NODE_BLOCKCHAIN_DEPLOYMENT)
 P_BSCFG=$(wrapped LCN_NODE_BLOCKCHAIN_STANDALONE_CFG)
 P_SFETCH=$(wrapped LCN_NODE_STORAGE_FETCH_CDDL)
+P_MSRC=$(wrapped LCN_NODE_METRICS_SOURCE_CDDL)
 
-for v in P_LOGOSD P_LOGOSCTL P_KEYGEN P_HOST P_SPKG P_LRPKG P_RPKG P_DPKG P_BPKG P_BDEP P_BSCFG P_SFETCH; do
+for v in P_LOGOSD P_LOGOSCTL P_KEYGEN P_HOST P_SPKG P_LRPKG P_RPKG P_MPKG P_DPKG P_BPKG P_OPKG P_BDEP P_BSCFG P_SFETCH P_MSRC; do
   [ -n "${!v}" ] || die "wrapper $LN missing ${v}"
   echo "$v=${!v}"
 done
@@ -104,11 +108,14 @@ launch_inner() {
     LCN_NODE_STORAGE_MODULE="$P_SPKG" \
     LCN_NODE_LEZ_RLN_MODULE="$P_LRPKG" \
     LCN_NODE_RLN_MODULE="$P_RPKG" \
+    LCN_NODE_MEMBERSHIP_ALLOC_MODULE="$P_MPKG" \
     LCN_NODE_DELIVERY_MODULE="$P_DPKG" \
     LCN_NODE_BLOCKCHAIN_MODULE="$P_BPKG" \
+    LCN_NODE_OPENMETRICS_MODULE="$P_OPKG" \
     LCN_NODE_BLOCKCHAIN_DEPLOYMENT="$P_BDEP" \
     LCN_NODE_BLOCKCHAIN_STANDALONE_CFG="$P_BSCFG" \
     LCN_NODE_STORAGE_FETCH_CDDL="$P_SFETCH" \
+    LCN_NODE_METRICS_SOURCE_CDDL="$P_MSRC" \
     $vars "$INNER" --data-dir "$dir" "$@" >"$LOUT" 2>&1 &
   LPID=$!
 }
@@ -199,7 +206,7 @@ states() {
 all_ready() {
   local s inst ds
   s=$(states "$1")
-  for inst in storage lez_rln rln delivery blockchain; do
+  for inst in storage lez_rln rln membership_alloc delivery blockchain openmetrics; do
     case " $s " in *" ${inst}=ready "*) ;; *) return 1 ;; esac
   done
   ds=$(lj "$1" call delivery_module node_state | jq -r .result.state)
@@ -246,15 +253,15 @@ D9=$LC/d9
 step "check 1: the first run in a fresh data directory"
 launch first "$D1"
 if ready 600 && all_ready "$D1"; then
-  pass 1 "ready, all 5 instances ready and delivery running ($(states "$D1"))"
+  pass 1 "ready, all 7 instances ready and delivery running ($(states "$D1"))"
 else
   fail 1 "not ready: $(tail -10 "$LOUT")"
 fi
 
-# --- 2. lcn-node ctl across all 5 modules -------------------------------------
-step "check 2: lcn-node ctl runs calls on all 5 modules"
+# --- 2. lcn-node ctl across all 7 modules -------------------------------------
+step "check 2: lcn-node ctl runs calls on all 7 modules"
 c2() {
-  local sample=$LC/sample.bin r up cid down hex want got
+  local sample=$LC/sample.bin r up cid down hex want got om_port
   head -c 65536 /dev/urandom >"$sample"
   r=$(lj "$D1" call storage_module storage.upload_init) || return 1
   up=$(printf '%s' "$r" | jq -r .result.session)
@@ -282,6 +289,10 @@ c2() {
   [ "$(printf '%s' "$r" | jq -r .status)" = ok ] || return 1
   echo "  rln: get_memberships ok"
 
+  r=$(lj "$D1" call membership_allocation_client_module peer_id) || return 1
+  [ "$(printf '%s' "$r" | jq -r .status)" = ok ] || return 1
+  echo "  membership_alloc: peer_id ok"
+
   r=$(lj "$D1" call delivery_module node_info field=rln-mounted) || return 1
   [ "$(printf '%s' "$r" | jq -r .result.value)" = true ] || return 1
   lj "$D1" call delivery_module subscribe content_topic=/logos/1/lc/proto >/dev/null || return 1
@@ -299,14 +310,19 @@ c2() {
   echo "  blockchain: height rose, wallet ok, chain_progress events in 15 s: $got"
   [ "$got" -gt 0 ] || return 1
 
+  r=$(lj "$D1" call openmetrics_module get_info) || return 1
+  om_port=$(printf '%s' "$r" | jq -r .result.port)
+  [ "$(curl -fsS "http://127.0.0.1:${om_port}/health")" = "ok" ] || return 1
+  echo "  openmetrics: /health ok on 127.0.0.1:${om_port}"
+
   got=$(hosts | wc -w | tr -d ' ')
   echo "  Module Hosts: $got ($(hosts))"
-  [ "$got" = 6 ]
+  [ "$got" = 8 ]
 }
 if c2; then
-  pass 2 "all 5 modules exercised, events received; 6 Module Hosts"
+  pass 2 "all 7 modules exercised, events received; 8 Module Hosts"
 else
-  fail 2 "a ctl call failed or not 6 Module Hosts"
+  fail 2 "a ctl call failed or not 8 Module Hosts"
 fi
 
 # --- 3. SIGINT (W3-S stop) ----------------------------------------------------
@@ -315,16 +331,16 @@ H1=$(height "$D1")
 echo "$H1" >"$LC/height"
 lpid=$(logosd_pid "$D1")
 stop_run
-if [ "$LCODE" = 0 ] && grep -q "with 6 Module Hosts" "$LOUT" &&
+if [ "$LCODE" = 0 ] && grep -q "with 8 Module Hosts" "$LOUT" &&
   grep -q -- "--- daemon stop --wait" "$LOUT" && ! grep -q -- "--- storage.stop" "$LOUT" &&
   ! grep -q "lcn-node: SIGTERM to logosd (pid" "$LOUT" && ! alive "$lpid" && no_hosts; then
-  pass 3 "exit 0, W3-S daemon stop, logosd gone, none of its 6 Module Hosts left"
+  pass 3 "exit 0, W3-S daemon stop, logosd gone, none of its 8 Module Hosts left"
 else
   fail 3 "exit $LCODE; hosts left: $(hosts); $(tail -5 "$LOUT")"
 fi
 
 # --- 4. Second run ------------------------------------------------------------
-step "check 4: the second run: same keystore, state kept, all 5 started again"
+step "check 4: the second run: same keystore, state kept, all 7 started again"
 K1=$(ksum "$D1")
 launch second "$D1"
 c4() {
@@ -337,15 +353,15 @@ c4() {
   [ "$h" -ge "$(cat "$LC/height")" ] || { echo "  height regressed: $h"; return 1; }
   lj "$D1" call storage_module storage.download_init "cid=$(cat "$LC/cid")" local=true >/dev/null ||
     { echo "  storage lost file"; return 1; }
-  for m in "storage_module storage" "lez_rln_module lez_rln" "rln_module rln" "delivery_module delivery" "blockchain_module blockchain"; do
+  for m in "storage_module storage" "lez_rln_module lez_rln" "rln_module rln" "membership_allocation_client_module membership_alloc" "delivery_module delivery" "blockchain_module blockchain" "openmetrics_module openmetrics"; do
     set -- $m
     [ "$(lj "$D1" module status "$1" --instance "$2" | jq -r .result.execution.intent)" = requested ] ||
       return 1
   done
-  echo "  keystore $K1, height $h (was $(cat "$LC/height")), file present, all 5 intents requested"
+  echo "  keystore $K1, height $h (was $(cat "$LC/height")), file present, all 7 intents requested"
 }
 if c4 && stop_run && [ "$LCODE" = 0 ]; then
-  pass 4 "ready, same keystore, state kept, all 5 resumed by the orchestrator"
+  pass 4 "ready, same keystore, state kept, all 7 resumed by the orchestrator"
 else
   fail 4 "$(tail -5 "$LOUT")"
   leftover
@@ -726,10 +742,10 @@ else
   fail 15 "exit $LCODE"
 fi
 leftover
-step "after check 15: storage key 0600 again, restore all 5 ready"
+step "after check 15: storage key 0600 again, restore all 7 ready"
 launch restore "$D1"
 if ready 400 && all_ready "$D1"; then
-  echo "  all 5 restored and ready"
+  echo "  all 7 restored and ready"
 else
   echo "  restore failed: $(tail -5 "$LOUT")"
 fi
@@ -756,6 +772,29 @@ if [ $code = 1 ] && grep -q "swarm port $port on 127.0.0.1 is taken" "$LOUT" && 
 else
   fail 16 "exit $code"
 fi
+
+# --- 19. State-preserving upgrade (state_transfers) ---------------------------
+step "check 19: lcn-node upgrade preserves state canary via state_transfers"
+c19() {
+  printf 'lc-upgrade-canary' >"$D1/session/state/modules/blockchain/upgrade_canary.txt"
+  launch_inner upgrade19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
+  await_exit 400 || return 1
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] || return 1
+  grep -q "blockchain_module: blockchain -> blockchain_g2 (state_transfers mode=move)" "$LOUT" || return 1
+  [ "$(cat "$D1/session/state/modules/blockchain_g2/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
+  [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g2" ] || return 1
+  launch_inner afterupg19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
+  ready 400 || return 1
+  devnet_keys "$D1" || return 1
+  stop_run && [ "$LCODE" = 0 ] && no_hosts
+}
+if c19; then
+  pass 19 "upgrade moved blockchain -> blockchain_g2 preserving keystore & canary, next run ready"
+else
+  fail 19 "$(tail -5 "$LOUT")"
+fi
+leftover
 
 # --- 17. reset ----------------------------------------------------------------
 step "check 17: reset"
@@ -793,11 +832,11 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 18); do
+for i in $(seq 1 19); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/18 passed (total $((SECONDS - T0))s)"
-[ $n = 18 ] || die "$((18 - n)) check(s) did not pass"
+echo "$n/19 passed (total $((SECONDS - T0))s)"
+[ $n = 19 ] || die "$((19 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"

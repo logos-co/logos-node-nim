@@ -1,36 +1,47 @@
 # `lcn-node` (`logos-co/logos-node-nim`)
 
-One-command local 5-module Logos Core devnet node and packaged-node verification suite built reproducibly with Nix by the **Logos Core Team**.
+One-command 7-module Logos Core Testnet v0.4 / devnet node launcher, package producer (`pack-all`), and packaged-node verification suite built reproducibly with Nix by the **Logos Core Team**.
 
-`lcn-node` runs all five Logos Core modules side by side under a single `logosd` Runtime—each isolated in its own `logos-module-host` process (`hosted_dynamic`, `placement: "process"`)—on loopback with zero external network access:
+`lcn-node` runs all seven Testnet v0.4 Logos Core modules side by side under a single `logosd` Runtime—each isolated in its own `logos-module-host` process (`hosted_dynamic`, `placement: "process"`):
 
 | Instance | Module | Role |
 |---|---|---|
-| `storage` | `storage_module` | Logos Storage node (also implements `lcn.storage_fetch`) |
-| `lez_rln` | `lez_rln_module` | LEZ RLN registry & payer wallet (offline operator binding) |
+| `storage` | `storage_module` | Logos Storage node (implements `lcn.storage_fetch` & `lcn.metrics_source`, SNS) |
+| `lez_rln` | `lez_rln_module` | LEZ RLN registry & payer wallet (offline devnet or LEZ testnet sequencer) |
 | `rln` | `rln_module` | RLN membership & prover/verifier (`rln` -> `lez_rln` route) |
-| `delivery` | `delivery_module` | Logos Delivery / Waku messaging (`delivery` -> `rln` route) |
-| `blockchain` | `blockchain_module` | Logos Blockchain single-node standalone devnet (v2 + extends v1) |
+| `membership_alloc` | `membership_allocation_client_module` | Sponsored RLN membership allocation client over libp2p |
+| `delivery` | `delivery_module` | Logos Delivery / Waku messaging & kernel relay (`delivery` -> `rln`, implements `lcn.metrics_source`) |
+| `blockchain` | `blockchain_module` | Logos Blockchain node (v2 + extends v1 + implements `lcn.metrics_source`, PoW mining RPCs) |
+| `openmetrics` | `openmetrics_module` | Loopback-only (`127.0.0.1`) OpenMetrics `/health` & `/metrics` exporter (least-privilege `lcn.metrics_source` -> `{blockchain, storage, delivery}`) |
 
 ## Quick Start
 
 ```bash
-# Run directly from GitHub
+# Run a local 7-module offline devnet directly from GitHub
 nix run github:logos-co/logos-node-nim
+
+# Run with the Testnet v0.4 network profile (persistent data dir ~/.local/share/lcn-node-testnet-0.4)
+nix run github:logos-co/logos-node-nim -- --network testnet-0.4
 
 # Or from a local checkout
 nix run .
 ```
 
-On the first run in a fresh data directory (`~/.local/share/lcn-node`; override with `--data-dir`, `LCN_NODE_DATA_DIR`, or `$XDG_DATA_HOME`), `lcn-node`:
-1. Generates the devnet blockchain keystore via `lcn-keygen` (mode `0600`).
-2. Computes every library BLAKE3-256 hash, contract schema root, configuration declaration, ordering constraint, W3-S preparation, and Capability Authority policy rule from the pinned Nix packages.
-3. Initializes the `logosd` session, installs the keystore, and writes `lcn-node.json`.
-4. Starts `logosd`, waits for all 5 instances to reach `ready` and `delivery_module` to reach `node_state: "running"`, prints `module ls`, and stays in the foreground.
+On the first run in a fresh data directory (`~/.local/share/lcn-node` for `devnet`, `~/.local/share/lcn-node-testnet-0.4` for `testnet-0.4`; override with `--data-dir`, `LCN_NODE_DATA_DIR`, or `$XDG_DATA_HOME`), `lcn-node`:
+1. Generates the standalone devnet blockchain keystore via `lcn-keygen` (mode `0600`) in `devnet` mode (in `testnet-0.4` mode, `blockchain_module` generates a fresh node keystore on first start).
+2. Computes every library BLAKE3-256 hash, contract schema root (`lcn.storage_fetch`, `lcn.metrics_source`, and all 7 module contracts), configuration declaration, ordering constraint, W3-S preparation, and Capability Authority policy rule from the pinned Nix packages.
+3. Initializes the `logosd` session and writes `lcn-node.json`.
+4. Starts `logosd`, waits for all 7 instances to reach `ready` and `delivery_module` to reach `node_state: "running"`, prints `module ls`, and stays in the foreground.
+
+### Network Profiles (`--network`)
+
+- **`devnet` (default):** Loopback-only (`127.0.0.1`) offline standalone node with ephemeral free ports for Blockchain swarm/blend, Delivery, Storage, and OpenMetrics (`http://127.0.0.1:<port>/{health,metrics}`).
+- **`testnet-0.4`:** Testnet v0.4 default protocol ports (`blockchain` `3000/udp`, `blend` `3400/udp`, `delivery` `9000/udp` + `30303/tcp+udp`, `storage` `8070`, `openmetrics` `127.0.0.1:9464`), optional `--genesis FILE` and `--metrics-port PORT`, persistent data directory `~/.local/share/lcn-node-testnet-0.4`.
 
 ### Commands
 
-- `lcn-node [run]` — Configure if new, start all 5 modules, stay in the foreground (`--data-dir DIR`, `--startup-timeout SEC`, `--blockchain-port PORT`, `--blend-port PORT`).
+- `lcn-node [run]` — Configure if new, start all 7 modules, stay in the foreground (`--data-dir DIR`, `--network devnet|testnet-0.4`, `--startup-timeout SEC`, `--blockchain-port PORT`, `--blend-port PORT`, `--metrics-port PORT`, `--genesis FILE`).
+- `lcn-node upgrade` — State-preserving upgrade (L3): cleanly stops `logosd` (`logosctl daemon stop --wait`), compares the existing session's `daemon-config.cbor` against the current Nix build, mints a new generation instance name (e.g. `storage` -> `storage_g2`) for each module whose pinned artifact/contract facts changed, emits `state_transfers` (`mode: "move"`), applies via `logosctl daemon config set`, restarts `logosd` to execute the atomic move and verify all 7 instances reach `ready`, and updates `lcn-node.json` without losing keys or state.
 - `lcn-node ctl ARGS...` — Run `logosctl --session-dir <data>/session ARGS...` against the node:
   ```bash
   nix run github:logos-co/logos-node-nim -- ctl module ls
@@ -38,42 +49,76 @@ On the first run in a fresh data directory (`~/.local/share/lcn-node`; override 
   nix run github:logos-co/logos-node-nim -- ctl call blockchain_module cryptarchia_info
   nix run github:logos-co/logos-node-nim -- ctl call delivery_module node_state
   nix run github:logos-co/logos-node-nim -- ctl call lez_rln_module wallet_status
+  nix run github:logos-co/logos-node-nim -- ctl call membership_allocation_client_module peer_id
   nix run github:logos-co/logos-node-nim -- ctl call storage_module storage.status
+  nix run github:logos-co/logos-node-nim -- ctl call openmetrics_module get_info
   ```
 - `lcn-node stop` — Gracefully stop a node whose launcher is gone.
 - `lcn-node reset [--yes]` — Remove `lcn-node`'s entries from the data directory after confirmation.
 
 ### Clean Shutdown (W3-S Preparations)
 
-Pressing **Ctrl+C** (or sending `SIGTERM` / `SIGHUP`) runs `logosctl daemon stop --wait`. Because `daemon-config.cbor` configures W3-S `orchestration.preparations` for `storage` (`stop` / undo `start`) and `delivery` (`stop` / undo `start`) with `prepare_grace_ms: 20000`, `logosd`'s orchestrator cleanly prepares both modules before shutdown without any manual CLI stop step (with `logosd` natively emitting `implements`/`extends` discover grants in `preparationGrants`). All five instance intents remain `requested`, so the next start automatically resumes them with their persisted state.
+Pressing **Ctrl+C** (or sending `SIGTERM` / `SIGHUP`) runs `logosctl daemon stop --wait`. Because `daemon-config.cbor` configures W3-S `orchestration.preparations` for `storage` (`stop` / undo `start`), `delivery` (`stop` / undo `start`), and `openmetrics` (`stop` / undo `start`) with `prepare_grace_ms: 20000`, `logosd`'s orchestrator cleanly prepares all three modules before shutdown without any manual CLI stop step. All seven instance intents remain `requested`, so the next start automatically resumes them with their persisted state.
 
 A second `SIGINT`/`SIGTERM` sends `SIGTERM` directly to `logosd`; a third sends `SIGKILL`. `SIGHUP` starts the clean stop and never escalates.
 
-### One Data Directory, One Build
+### Upgrading Without Reset (`lcn-node upgrade`)
 
-`logosd` retains each instance's library digest, contract roots, and configuration declaration (`G160`). `lcn-node` records this build's fingerprint in `lcn-node.json` and refuses a mismatched build before writing anything. Path-only changes under equal bytes are re-applied cleanly offline with `daemon config set`.
+`logosd` retains each instance's library digest, contract roots, and configuration declaration (`G160`). `lcn-node` records this build's fingerprint in `lcn-node.json` and refuses a mismatched build on `run` before writing anything. To migrate persistent state (keys, chain DB, block store, RLN keystore) to a newer build in place without `reset`, run:
 
-## Packaged Node Flow (`N-6b`: `.lgx` + Loopback Storage + `logos_package_manager` + Step `5-8`)
+```bash
+nix run github:logos-co/logos-node-nim -- upgrade
+```
 
-In addition to the direct 5-module devnet launcher (`N-6a`), `lcn-node` exports the packaging tools (`lcn-pkg`, `lcn-pack`, and `logosd` with its bundled companion `liblogos_package_manager` library) and a reproducible end-to-end packaged-node check (`checks.<system>.e2e-packaged`):
+Path-only changes under equal bytes are re-applied cleanly offline with `daemon config set`.
 
-1. **Dev-signed `.lgx` producer (`lcn-pkg` + `lcn-pack`):** Generates a fresh SLH-DSA-SHA2-192s signing key (`lcn-pkg keygen`), builds canonical manifests with embedded module binaries and configuration schema/default artifacts, signs (`lcn-pkg sign`), packs (`lcn-pkg lgx pack`), and verifies (`lcn-pkg verify`) `.lgx` archives for real node modules (`logos.lez_rln@1.0.0`, `logos.lez_rln@1.0.1`, `logos.rln@1.0.0`, `logos.delivery@1.0.0`).
-2. **2-node loopback Storage seeder:** Runs a loopback `storage_module` seeder instance, uploads the signed `.lgx` archives and canonical catalog (`lcn-pkg catalog`) via `storage.upload_file`, and bootstraps the node's base (non-packaged) `storage` instance to the seeder's SPR so `logos_package_manager` fetches everything over real libp2p loopback `lcn.storage_fetch`.
-3. **Cold start & `D7` auto-recovery:** Initializes the node with `--development` and a development trust anchor (`logosctl trust anchor add --development`), verifies `package_manager` starts without blocking on `storage`, confirms configured package-backed `lez_rln` (`form (a)`) starts in `unloaded` / `requested` / `prerequisite-unavailable` before install, and verifies automatic recovery to `ready` with verified package & signer in `module summary` once installed.
-4. **Runtime `module create --package` (`D1` form `(b)` + Option 2 auto-grants):** Dynamically creates, starts, and calls `rln_module` (`logos.rln@1.0.0`) and `delivery_module` (`logos.delivery@1.0.0`) with zero operator policy rules and no daemon restart.
+## One-Command Testnet v0.4 Package Producer (`#pack-all`)
+
+Produce signed `.lgx` bundles for all 6 non-Storage Testnet v0.4 modules (`logos.lez_rln`, `logos.rln`, `logos.membership_alloc`, `logos.delivery`, `logos.blockchain`, `logos.openmetrics`) in a single command backed by `lcn-pkg pack` from `logos-core-nim`:
+
+```bash
+# 1. Generate a signing key
+nix run github:logos-co/logos-node-nim#lcn-pkg -- keygen --out:./dev.key
+
+# 2. Pack and sign all 6 non-Storage Testnet v0.4 modules
+nix run github:logos-co/logos-node-nim#pack-all -- \
+  --key ./dev.key \
+  --kid dev \
+  --out ./pkgs \
+  --version 0.4.1
+
+# Or stage unsigned multi-platform trees (for merge-stages / external signing)
+nix run github:logos-co/logos-node-nim#pack-all -- \
+  --stage-only ./staged \
+  --version 0.4.1
+
+# Or select a subset of modules
+nix run github:logos-co/logos-node-nim#pack-all -- \
+  --key ./dev.key --kid dev --out ./pkgs --modules delivery,blockchain,openmetrics
+```
+
+## Packaged Node Flow (`N-6b`: `pack-all` + `lcn-pkg catalog-from` + Loopback Storage + `logos_package_manager`)
+
+`lcn-node` exports the packaging tools (`pack-all`, `lcn-pkg`, `lcn-pack`, and `logosd` with its bundled companion `liblogos_package_manager` library) and a reproducible end-to-end packaged-node check (`checks.<system>.e2e-packaged`):
+
+1. **One-command `.lgx` producer (`pack-all` + `lcn-pkg`):** Generates a fresh SLH-DSA-SHA2-192s signing key (`lcn-pkg keygen`), packs all 6 Testnet v0.4 modules with `pack-all` (backed by `lcn-pkg pack`), verifies `--stage-only`, and runs `lcn-pkg verify` on every produced `.lgx` archive.
+2. **2-node loopback Storage seeder + `lcn-pkg catalog-from`:** Runs a loopback `storage_module` seeder instance, uploads the signed `.lgx` archives, builds canonical catalogs directly from the `.lgx` archives and Storage locators via `lcn-pkg catalog-from`, and bootstraps the node's static `storage` instance to the seeder's SPR over real libp2p loopback `lcn.storage_fetch`.
+3. **Cold start & `D7` auto-recovery:** Initializes the node with `--development` and a development trust anchor (`logosctl trust anchor add --development`), verifies `package_manager` starts without blocking on `storage`, confirms configured package-backed `lez_rln` starts in `unloaded` / `requested` / `prerequisite-unavailable` before install, and verifies automatic recovery to `ready` once installed.
+4. **Runtime `module create --package` (`D1` form `(b)` + Option 2 auto-grants):** Dynamically creates, starts, and calls `rln_module`, `membership_allocation_client_module`, and `delivery_module` with zero operator policy rules and no daemon restart.
 5. **Restart persistence (`TF-44`):** Clean W3-S `daemon stop --wait`, restart, PM kept catalog, fresh handoffs, preserved module state, and pin-store replay (`module create rln_module` without `--package`).
-6. **Live update, `RUN-0997`, removal & `state_transfers`:** Publishes catalog sequence 2 with `logos.lez_rln@1.0.1`, runs `logosctl package update --to 1.0.1`, confirms the running `1.0.0` instance stays untouched (`RUN-0997`), retires dynamic instances (verifying Option 2 auto-grant revocation) and removes their packages, and upgrades via replacement instance `lez_rln_v2` (`1.0.1`) with `state_transfers`.
+6. **Live update, `RUN-0997`, removal & `state_transfers`:** Publishes catalog sequence 2 via `lcn-pkg catalog-from` with `logos.lez_rln@0.4.2`, runs `logosctl package update --to 0.4.2`, confirms the running `0.4.1` instance stays untouched (`RUN-0997`), retires dynamic instances (verifying Option 2 auto-grant revocation) and removes their packages, and upgrades via replacement instance `lez_rln_v2` (`0.4.2`) with `state_transfers`.
 7. **Release-flavour check:** Initializes a second production session (`development: false`) with the same `--development` anchor and confirms `logosctl package install` cleanly refuses the dev-signed package (`signature-verification-failed`).
 
 ## Flake Packages & Apps
 
-- `packages.<system>.default` / `lcn-node` — 5-module devnet launcher
+- `packages.<system>.default` / `lcn-node` — 7-module devnet & Testnet v0.4 launcher (`apps.<system>.default`)
+- `packages.<system>.pack-all` — one-command Testnet v0.4 `.lgx` package producer (`apps.<system>.pack-all`)
 - `packages.<system>.lcn-keygen` — devnet blockchain keystore generator
-- `packages.<system>.lcn-pack` — `.lgx` staging & packaged-node daemon-config helper
-- `packages.<system>.lcn-pkg` — `lcn-pkg` LGX package producer & verification CLI (from `logos-core-nim`)
+- `packages.<system>.lcn-pack` — `.lgx` staging & packaged-node daemon-config helper (`apps.<system>.lcn-pack`)
+- `packages.<system>.lcn-pkg` — `lcn-pkg` LGX package producer & verification CLI (`apps.<system>.lcn-pkg`)
 - `packages.<system>.logosd` — `logosd` daemon (includes companion `liblcn_call` and `liblogos_package_manager`)
-- `packages.<system>.logosctl` — `logosctl` daemon CLI
-- `packages.<system>.logos-module-host`, `logos-remote`, and all 5 module packages (`storage-module`, `lez-rln-module`, `rln-module`, `delivery-module`, `blockchain-module`)
+- `packages.<system>.logosctl` — `logosctl` daemon CLI (`apps.<system>.logosctl`)
+- `packages.<system>.logos-module-host`, `logos-remote`, and all 7 module packages (`storage-module`, `lez-rln-module`, `rln-module`, `membership-allocation-client-module`, `delivery-module`, `blockchain-module`, `openmetrics-module`)
 
 ## Checks
 
@@ -83,16 +128,15 @@ nix flake metadata --no-update-lock-file
 nix flake check --no-build --no-update-lock-file
 
 # Build the launcher and packaging tools
-nix build .#lcn-node
-nix build .#lcn-pkg .#lcn-pack
+nix build .#lcn-node .#pack-all .#lcn-pkg .#lcn-pack
 
-# Full 5-module E2E check (N-6a: all 5 modules, routes, events, loopback sockets, restart persistence)
+# Full 7-module E2E check (all 7 modules, OpenMetrics /health & /metrics, routes, loopback, restart, lcn-node upgrade)
 nix build .#checks.x86_64-linux.e2e --no-update-lock-file
 
-# Packaged node E2E check (N-6b: lcn-pkg, loopback Storage seeder, PM, Step 5-8, live update, release check)
+# Packaged node E2E check (pack-all, lcn-pkg catalog-from, loopback Storage seeder, PM, live update, release check)
 nix build .#checks.x86_64-linux.e2e-packaged --no-update-lock-file
 
-# 18-case launcher lifecycle check suite (5 modules + W3-S stop)
+# 19-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file
 ```
 

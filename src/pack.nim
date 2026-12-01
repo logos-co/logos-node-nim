@@ -1,7 +1,11 @@
-## lcn-pack: package-staging and daemon-config generator for Wave 5 Step N-6b
-## (packaged Logos Core node over a loopback Storage seeder + logos_package_manager).
+## lcn-pack: package producer (`pack-all`) and packaged-node daemon-config helper
+## for Logos Core Testnet v0.4 (`lcn-pkg pack`, loopback Storage seeder, and
+## `logos_package_manager`).
 ##
 ## Subcommands:
+##   lcn-pack pack-all (--key FILE --kid KID --out DIR | --stage-only DIR)
+##                     [--version 0.4.1] [--modules all|csv]
+##                     [--platform OS/ARCH[/ABI]] [--log-level LEVEL]
 ##   lcn-pack stage-module --module <lez_rln|rln|delivery> --package NAME --version VER
 ##                         --out-dir DIR [--log-level LEVEL]
 ##   lcn-pack seeder-config --import-root DIR --out FILE
@@ -11,7 +15,7 @@
 ##                        [--transfer-from OLD_INST] [--no-lez]
 ##   lcn-pack runtime-id --session-dir DIR
 
-import std/[os, strutils]
+import std/[os, osproc, posix, strutils]
 import results
 import logos_sdk_common/base/hex
 import logos_sdk_common/cbor
@@ -23,6 +27,18 @@ from logos_core/permissions import HostAmbient, HostAmbientConstraints
 import ./nodelib
 
 dieName = "lcn-pack"
+
+const
+  DefaultPackageVersion = "0.4.1"
+  DefaultPackReason = "Logos Testnet v0.4 node module"
+  AllPackModules = [
+    "lez_rln",
+    "rln",
+    "membership_alloc",
+    "delivery",
+    "blockchain",
+    "openmetrics",
+  ]
 
 proc envPath(name: string): string =
   let v = getEnv(name)
@@ -72,8 +88,12 @@ proc parseFlags(args: seq[string]): (seq[string], seq[(string, string)], seq[str
       inc i
     elif a.startsWith("--"):
       let eq = a.find('=')
-      if eq > 0:
+      let colon = a.find(':')
+      if eq > 0 and (colon < 0 or eq < colon):
         opts.add((a[2 ..< eq], a[eq + 1 .. ^1]))
+        inc i
+      elif colon > 0:
+        opts.add((a[2 ..< colon], a[colon + 1 .. ^1]))
         inc i
       else:
         if i + 1 >= args.len:
@@ -100,6 +120,186 @@ proc decodeHexBytes(name, h: string): seq[byte] =
   hex.fromHex(h.strip).valueOr:
     die("invalid hex for --" & name & ": " & error)
 
+proc normalizeModuleKey(raw: string): string =
+  case raw.strip.toLowerAscii
+  of "lez_rln", "lez-rln", "lez_rln_module", "logos.lez_rln":
+    "lez_rln"
+  of "rln", "rln_module", "logos.rln":
+    "rln"
+  of "membership_alloc", "membership-alloc", "membership_allocation_client",
+      "membership-allocation-client", "membership_allocation_client_module",
+      "logos.membership_alloc", "logos.membership_allocation_client":
+    "membership_alloc"
+  of "delivery", "delivery_module", "logos.delivery":
+    "delivery"
+  of "blockchain", "blockchain_module", "logos.blockchain":
+    "blockchain"
+  of "openmetrics", "openmetrics_module", "logos.openmetrics":
+    "openmetrics"
+  else:
+    die(
+      "unknown module '" & raw &
+        "' (expected all or csv of: lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics)"
+    )
+
+proc parseSelectedModules(spec: string): seq[string] =
+  let trimmed = spec.strip
+  if trimmed.len == 0 or trimmed.toLowerAscii == "all":
+    return @AllPackModules
+  for part in trimmed.split(','):
+    let p = part.strip
+    if p.len == 0:
+      continue
+    let key = normalizeModuleKey(p)
+    if key notin result:
+      result.add(key)
+  if result.len == 0:
+    die("--modules selected no modules")
+
+proc runLcnPkg(lcnPkgBin: string, args: seq[string]) =
+  let p = startProcess(lcnPkgBin, args = args, options = {poParentStreams})
+  let rc = p.waitForExit()
+  p.close()
+  if rc != 0:
+    die("lcn-pkg failed (exit " & $rc & "): " & lcnPkgBin & " " & args.join(" "))
+
+proc cmdPackAll(opts: seq[(string, string)]) =
+  ## Packages all 6 non-Storage Testnet v0.4 modules (or a `--modules` subset)
+  ## using `lcn-pkg pack` from `logos-core-nim`.
+  let
+    keyPath = getOpt(opts, "key")
+    kid = getOpt(opts, "kid")
+    outDir = getOpt(opts, "out")
+    stageOnlyDir = getOpt(opts, "stage-only")
+    pkgVer = getOpt(opts, "version", DefaultPackageVersion)
+    modulesSpec = getOpt(opts, "modules", "all")
+    platform = getOpt(opts, "platform")
+    logLevel = getOpt(opts, "log-level", "info")
+    lcnPkgBin = envPath("LCN_NODE_PKG_BIN")
+    metricsSourceCddl = envPath("LCN_NODE_METRICS_SOURCE_CDDL")
+
+  let staging = stageOnlyDir.len > 0
+  if staging:
+    if keyPath.len > 0 or kid.len > 0 or outDir.len > 0:
+      die("--stage-only cannot be combined with --key, --kid, or --out")
+    createDir(stageOnlyDir)
+  else:
+    if keyPath.len == 0 or kid.len == 0 or outDir.len == 0:
+      die(
+        "pack-all requires either (--key FILE --kid KID --out DIR) or (--stage-only DIR)"
+      )
+    if not fileExists(keyPath):
+      die("--key file does not exist: " & keyPath)
+    createDir(outDir)
+
+  let selected = parseSelectedModules(modulesSpec)
+  let tmpBase = getTempDir() / ("lcn-pack-all-" & $getpid())
+  createDir(tmpBase)
+  defer:
+    try:
+      removeDir(tmpBase)
+    except CatchableError:
+      discard
+
+  for key in selected:
+    var
+      pkgName, modName, binaryPath, contractPath, cfgDeclPath, cfgDefaultPath: string
+      implementsPaths: seq[string] = @[]
+
+    case key
+    of "lez_rln":
+      let pkgDir = envPath("LCN_NODE_LEZ_RLN_MODULE")
+      pkgName = "logos.lez_rln"
+      modName = LezRlnModule
+      binaryPath = libPath(pkgDir, "logos_lez_rln_module")
+      contractPath = pkgDir / "lez_rln_module.cddl"
+      cfgDeclPath = pkgDir / "configuration-declaration.cbor"
+      cfgDefaultPath = tmpBase / "lez_rln-default.cbor"
+      writeBytesFile(cfgDefaultPath, lezRlnConfigCbor(logLevel))
+    of "rln":
+      let pkgDir = envPath("LCN_NODE_RLN_MODULE")
+      pkgName = "logos.rln"
+      modName = RlnModule
+      binaryPath = libPath(pkgDir, "logos_rln_module")
+      contractPath = pkgDir / "rln_module.cddl"
+      cfgDeclPath = pkgDir / "configuration-declaration.cbor"
+      cfgDefaultPath = tmpBase / "rln-default.cbor"
+      writeBytesFile(cfgDefaultPath, rlnConfigCbor())
+    of "membership_alloc":
+      let pkgDir = envPath("LCN_NODE_MEMBERSHIP_ALLOC_MODULE")
+      pkgName = "logos.membership_alloc"
+      modName = MembershipAllocModule
+      binaryPath = libPath(pkgDir, "logos_membership_allocation_client_module")
+      contractPath = pkgDir / "membership_allocation_client_module.cddl"
+      cfgDeclPath = pkgDir / "configuration-declaration.cbor"
+      cfgDefaultPath = tmpBase / "membership_alloc-default.cbor"
+      writeBytesFile(cfgDefaultPath, membershipAllocConfigCbor(logLevel))
+    of "delivery":
+      let pkgDir = envPath("LCN_NODE_DELIVERY_MODULE")
+      pkgName = "logos.delivery"
+      modName = DeliveryModule
+      binaryPath = libPath(pkgDir, "logos_delivery_module")
+      contractPath = pkgDir / "delivery_module.cddl"
+      implementsPaths.add(metricsSourceCddl)
+      cfgDeclPath = pkgDir / "configuration-declaration.cbor"
+      cfgDefaultPath = tmpBase / "delivery-default.cbor"
+      writeBytesFile(cfgDefaultPath, deliveryStandaloneConfigCbor())
+    of "blockchain":
+      let pkgDir = envPath("LCN_NODE_BLOCKCHAIN_MODULE")
+      let bcShare = pkgDir / "share" / "logos-blockchain-module"
+      pkgName = "logos.blockchain"
+      modName = BlockchainModule
+      binaryPath = libPath(pkgDir, "logos_blockchain_module")
+      # blockchain_module.lcnbd embeds v2 primary + extends v1 + implements lcn.metrics_source.
+      contractPath = bcShare / "blockchain_module.lcnbd"
+      cfgDeclPath = tmpBase / "blockchain-config-declaration.cbor"
+      writeBytesFile(cfgDeclPath, blockchainDeclaration(bcShare / "blockchain_config.cddl"))
+      cfgDefaultPath = tmpBase / "blockchain-default.cbor"
+      writeBytesFile(
+        cfgDefaultPath,
+        blockchainConfigCbor(
+          "", TestnetBlockchainPort, TestnetBlendPort, logLevel = logLevel, network = npDevnet
+        ),
+      )
+    of "openmetrics":
+      let pkgDir = envPath("LCN_NODE_OPENMETRICS_MODULE")
+      pkgName = "logos.openmetrics"
+      modName = OpenmetricsModule
+      binaryPath = libPath(pkgDir, "logos_openmetrics_module")
+      contractPath = pkgDir / "openmetrics_module.cddl"
+      cfgDeclPath = pkgDir / "configuration-declaration.cbor"
+      cfgDefaultPath = tmpBase / "openmetrics-default.cbor"
+      writeBytesFile(
+        cfgDefaultPath, openmetricsConfigCbor(TestnetMetricsPort, withTargets = false)
+      )
+    else:
+      die("internal error: unhandled module " & key)
+
+    var args = @[
+      "pack",
+      "--package:" & pkgName,
+      "--version:" & pkgVer,
+      "--module:" & modName,
+      "--binary:" & binaryPath,
+      "--contract:" & contractPath,
+      "--config-decl:" & cfgDeclPath,
+      "--config-default:" & cfgDefaultPath,
+      "--permission:host-ambient",
+      "--reason:" & DefaultPackReason,
+    ]
+    for imp in implementsPaths:
+      args.add("--implements:" & imp)
+    if platform.len > 0:
+      args.add("--platform:" & platform)
+    if staging:
+      args.add("--stage-only:" & (stageOnlyDir / (pkgName & "-" & pkgVer)))
+    else:
+      args.add("--kid:" & kid)
+      args.add("--key:" & keyPath)
+      args.add("--out:" & (outDir / (pkgName & "-" & pkgVer & ".lgx")))
+
+    runLcnPkg(lcnPkgBin, args)
+
 proc cmdStageModule(opts: seq[(string, string)]) =
   let
     which = reqOpt(opts, "module")
@@ -107,10 +307,13 @@ proc cmdStageModule(opts: seq[(string, string)]) =
     pkgVer = reqOpt(opts, "version")
     outDir = reqOpt(opts, "out-dir")
     logLevel = getOpt(opts, "log-level", "info")
+    metricsCddl = envPath("LCN_NODE_METRICS_SOURCE_CDDL")
 
   var
     modName, libBase, pkgDir, cddlFile: string
     defaultCfg: seq[byte]
+    ifaceDocs: seq[string] = @[]
+    implementsRoots: seq[seq[byte]] = @[]
   case which
   of "lez_rln":
     modName = LezRlnModule
@@ -130,11 +333,13 @@ proc cmdStageModule(opts: seq[(string, string)]) =
     pkgDir = envPath("LCN_NODE_DELIVERY_MODULE")
     cddlFile = pkgDir / "delivery_module.cddl"
     defaultCfg = deliveryStandaloneConfigCbor()
+    ifaceDocs.add(readFile(metricsCddl))
+    implementsRoots.add(rootOf(metricsCddl))
   else:
     die("unsupported --module '" & which & "' (expected lez_rln, rln, or delivery)")
 
   let
-    primaryRoot = rootOf(cddlFile)
+    primaryRoot = rootOf(cddlFile, ifaceDocs)
     declBytes = readBytes(pkgDir / "configuration-declaration.cbor")
     decl = LogosNSModuleConfigurationConfigurationDeclaration.decode(declBytes).valueOr:
       die(pkgDir / "configuration-declaration.cbor: decode failed: " & error)
@@ -166,7 +371,7 @@ proc cmdStageModule(opts: seq[(string, string)]) =
   if decl.schema.live_reconfiguration.get(false):
     cfgEntries.add((cbor"live_reconfiguration", cbor(true)))
 
-  let modEntry = cborMap(
+  var modEntries = @[
     (cbor"module", cbor(modName)),
     (cbor"artifact", cbor(modName)),
     (cbor"primary_contract", commitmentCbor(primaryRoot)),
@@ -181,7 +386,13 @@ proc cmdStageModule(opts: seq[(string, string)]) =
       ),
     ),
     (cbor"configuration", cborMap(cfgEntries)),
-  )
+  ]
+  if implementsRoots.len > 0:
+    var impItems: seq[CborValue] = @[]
+    for r in implementsRoots:
+      impItems.add(commitmentCbor(r))
+    modEntries.add((cbor"implements", CborValue(kind: ckArray, items: impItems)))
+  let modEntry = cborMap(modEntries)
 
   let variantEntry = cborMap(
     (cbor"id", cbor(vid)),
@@ -223,28 +434,33 @@ proc cmdStageModule(opts: seq[(string, string)]) =
   echo outDir / "manifest.edn"
 
 proc storageModuleRecord(
-    storagePkg, storageFetchCddl: string,
+    storagePkg, storageFetchCddl, metricsSourceCddl: string,
     bootstrap: openArray[string] = [],
     importRoots: openArray[string] = [],
-): (LcnAppModule, seq[byte], seq[byte]) =
+): (LcnAppModule, seq[byte], seq[byte], seq[byte]) =
   let
     fetchDoc = readFile(storageFetchCddl)
-    storagePrimary = rootOf(storagePkg / "storage_module.cddl", [fetchDoc])
+    metricsDoc = readFile(metricsSourceCddl)
+    storagePrimary = rootOf(storagePkg / "storage_module.cddl", [fetchDoc, metricsDoc])
     storageFetch = rootOf(storageFetchCddl)
+    metricsSource = rootOf(metricsSourceCddl)
     storageDecl = readBytes(storagePkg / "configuration-declaration.cbor")
     storageLib = libPath(storagePkg, "logos_storage_module")
     storageArt = artifact(StorageModule, storageLib)
-    rec = LcnAppModule(
-      instance: StorageInstance,
-      module: StorageModule,
-      implementation: hosted(storageArt),
-      primary_contract: Opt.some(commitment(storagePrimary)),
-      implements: Opt.some(@[commitment(storageFetch)]),
-      configuration: Opt.some(storageDecl),
-      provisioned_configuration: Opt.some(storageConfigCbor(bootstrap, importRoots)),
-      state_assignment: Opt.some(StorageInstance),
-    )
-  (rec, storagePrimary, storageFetch)
+  var imps = @[commitment(storageFetch), commitment(metricsSource)]
+  if cmpBytes(imps[0].schema_root, imps[1].schema_root) > 0:
+    swap(imps[0], imps[1])
+  let rec = LcnAppModule(
+    instance: StorageInstance,
+    module: StorageModule,
+    implementation: hosted(storageArt),
+    primary_contract: Opt.some(commitment(storagePrimary)),
+    implements: Opt.some(imps),
+    configuration: Opt.some(storageDecl),
+    provisioned_configuration: Opt.some(storageConfigCbor(bootstrap, importRoots)),
+    state_assignment: Opt.some(StorageInstance),
+  )
+  (rec, storagePrimary, storageFetch, metricsSource)
 
 proc storageStopPreparation(): LcnDcPreparation =
   LcnDcPreparation(
@@ -263,9 +479,10 @@ proc cmdSeederConfig(opts: seq[(string, string)]) =
     moduleHost = envPath("LCN_NODE_MODULE_HOST")
     storagePkg = envPath("LCN_NODE_STORAGE_MODULE")
     fetchCddl = envPath("LCN_NODE_STORAGE_FETCH_CDDL")
+    metricsCddl = envPath("LCN_NODE_METRICS_SOURCE_CDDL")
 
-  let (storageRec, storagePrimary, storageFetch) =
-    storageModuleRecord(storagePkg, fetchCddl, importRoots = [importRoot])
+  let (storageRec, storagePrimary, storageFetch, metricsSource) =
+    storageModuleRecord(storagePkg, fetchCddl, metricsCddl, importRoots = [importRoot])
 
   var dc = defaultDaemonConfig("assigned-by-init")
   dc.runtime.stop_deadline_ms = Opt.some(uint32(StopDeadlineMs))
@@ -295,6 +512,7 @@ proc cmdSeederConfig(opts: seq[(string, string)]) =
           StorageInstance,
         ),
         providerScope(storageFetch, [A.Discover]),
+        providerScope(metricsSource, [A.Discover]),
       ],
     ),
     allowRule(StorageInstance, [providerScope(storagePrimary, [A.Publish_event])]),
@@ -325,19 +543,20 @@ proc cmdNodeConfig(opts: seq[(string, string)], flags: seq[string]) =
     allowPins = "--allow-runtime-pins" in flags
     noLez = "--no-lez" in flags
     lezInst = getOpt(opts, "lez-instance", LezRlnInstance)
-    lezVer = getOpt(opts, "lez-version", "1.0.0")
+    lezVer = getOpt(opts, "lez-version", DefaultPackageVersion)
     lezState = getOpt(opts, "lez-state", lezInst)
     transferFrom = getOpt(opts, "transfer-from", "")
     moduleHost = envPath("LCN_NODE_MODULE_HOST")
     storagePkg = envPath("LCN_NODE_STORAGE_MODULE")
     lezPkg = envPath("LCN_NODE_LEZ_RLN_MODULE")
     fetchCddl = envPath("LCN_NODE_STORAGE_FETCH_CDDL")
+    metricsCddl = envPath("LCN_NODE_METRICS_SOURCE_CDDL")
 
   if catDigest.len != 32:
     die("--catalog-digest must be 32 bytes (64 hex digits)")
 
-  let (storageRec, storagePrimary, storageFetch) =
-    storageModuleRecord(storagePkg, fetchCddl, bootstrap = [bootstrapSpr])
+  let (storageRec, storagePrimary, storageFetch, metricsSource) =
+    storageModuleRecord(storagePkg, fetchCddl, metricsCddl, bootstrap = [bootstrapSpr])
   let lezPrimary = rootOf(lezPkg / "lez_rln_module.cddl")
 
   var dc = defaultDaemonConfig(runtimeId)
@@ -405,7 +624,7 @@ proc cmdNodeConfig(opts: seq[(string, string)], flags: seq[string]) =
   # - lcn_call -> storage (+ lez_rln when configured)
   # - NO rules for package_manager (logosd S9-S14 cover it)
   # - NO rules for rln_module or delivery_module (Option 2 auto-grants cover runtime --package)
-  # - NO manual rule for orchestrator (logosd v0.3.0 preparationGrants covers implements/extends)
+  # - NO manual rule for orchestrator (logosd preparationGrants covers implements/extends)
   type A = LcnApActionKind
   var cliScopes = @[
     providerScope(storagePrimary, [A.Discover]),
@@ -415,6 +634,7 @@ proc cmdNodeConfig(opts: seq[(string, string)], flags: seq[string]) =
       StorageInstance,
     ),
     providerScope(storageFetch, [A.Discover]),
+    providerScope(metricsSource, [A.Discover]),
   ]
   if not noLez:
     cliScopes.add(providerScope(lezPrimary, [A.Discover]))
@@ -464,9 +684,13 @@ proc cmdRuntimeId(opts: seq[(string, string)]) =
 proc main() =
   let (pos, opts, flags) = parseFlags(commandLineParams())
   if pos.len == 0 or "--help" in flags or "-h" in flags:
-    echo "Usage: lcn-pack <stage-module|seeder-config|node-config|runtime-id> [OPTIONS]"
+    echo "Usage:"
+    echo "  lcn-pack pack-all (--key FILE --kid KID --out DIR | --stage-only DIR) [--version 0.4.1] [--modules all|csv] [--platform OS/ARCH[/ABI]]"
+    echo "  lcn-pack <stage-module|seeder-config|node-config|runtime-id> [OPTIONS]"
     quit(if pos.len == 0: 1 else: 0)
   case pos[0]
+  of "pack-all":
+    cmdPackAll(opts)
   of "stage-module":
     cmdStageModule(opts)
   of "seeder-config":
