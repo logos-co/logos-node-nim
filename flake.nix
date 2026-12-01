@@ -1,0 +1,168 @@
+{
+  description = "lcn-node: one-command 5-module Logos Core devnet node (Storage, LEZ RLN, RLN, Delivery, Blockchain) under logosd";
+
+  inputs = {
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common";
+    logos-sdk-nim = {
+      url = "github:logos-co/logos-sdk-nim";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+    };
+    logos-core-nim = {
+      url = "github:logos-co/logos-core-nim";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+    };
+    logosd-nim = {
+      url = "github:logos-co/logosd-nim";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+    };
+    logos-sdk-rust = {
+      url = "github:logos-co/logos-sdk-rust";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
+    };
+    nixpkgs.follows = "logos-sdk-common/nixpkgs";
+
+    logos-storage-nim = {
+      url = "github:dlipicar/logos-storage-nim/logos-core-module?dir=logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+    };
+    logos-lez-rln = {
+      url = "github:dlipicar/logos-rln-modules/logos-core-module?dir=logos-lez-rln-module/logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-sdk-rust.follows = "logos-sdk-rust";
+    };
+    logos-rln = {
+      url = "github:dlipicar/logos-rln-modules/logos-core-module?dir=logos-rln-module/logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-sdk-rust.follows = "logos-sdk-rust";
+    };
+    logos-delivery = {
+      url = "github:dlipicar/logos-delivery/logos-core-module?dir=logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+    };
+    logos-blockchain = {
+      url = "github:dlipicar/logos-blockchain/lcn/blockchain-module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
+      inputs.logos-sdk-rust.follows = "logos-sdk-rust";
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      logos-sdk-common,
+      logos-sdk-nim,
+      logos-core-nim,
+      logosd-nim,
+      logos-sdk-rust,
+      logos-storage-nim,
+      logos-lez-rln,
+      logos-rln,
+      logos-delivery,
+      logos-blockchain,
+    }:
+    let
+      lib = nixpkgs.lib;
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      forAllSystems = f: lib.genAttrs systems f;
+
+      # Verify every module and SDK/core/daemon input shares one SDK and daemon build.
+      # A missed `follows` is only a warning in Nix, so assert it at evaluation time.
+      oneSdk =
+        depName: expected: ownerName: owner:
+        lib.assertMsg (owner.inputs.${depName}.outPath == expected.outPath)
+          "${ownerName} is not built over lcn-node's ${depName}: its `follows` did not apply";
+
+      sdkChecks = [
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-sdk-nim" logos-sdk-nim)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-core-nim" logos-core-nim)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-core-nim" logos-core-nim)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logosd-nim" logosd-nim)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logosd-nim" logosd-nim)
+        (oneSdk "logos-core-nim" logos-core-nim "logosd-nim" logosd-nim)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-sdk-rust" logos-sdk-rust)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-sdk-rust" logos-sdk-rust)
+        (oneSdk "logosd-nim" logosd-nim "logos-sdk-rust" logos-sdk-rust)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-storage-nim" logos-storage-nim)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-storage-nim" logos-storage-nim)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-lez-rln" logos-lez-rln)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-lez-rln" logos-lez-rln)
+        (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-lez-rln" logos-lez-rln)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-rln" logos-rln)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-rln" logos-rln)
+        (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-rln" logos-rln)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-delivery" logos-delivery)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-delivery" logos-delivery)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-blockchain" logos-blockchain)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-blockchain" logos-blockchain)
+        (oneSdk "logos-core-nim" logos-core-nim "logos-blockchain" logos-blockchain)
+        (oneSdk "logosd-nim" logosd-nim "logos-blockchain" logos-blockchain)
+        (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-blockchain" logos-blockchain)
+      ];
+
+      packagesBySystem = forAllSystems (
+        system:
+        import ./nix/node-packages.nix {
+          inherit
+            system
+            logos-sdk-common
+            logos-sdk-nim
+            logos-core-nim
+            logosd-nim
+            logos-storage-nim
+            logos-lez-rln
+            logos-rln
+            logos-delivery
+            logos-blockchain
+            ;
+        }
+      );
+    in
+    assert builtins.all (x: x) sdkChecks;
+    {
+      packages = packagesBySystem;
+
+      apps = forAllSystems (
+        system:
+        let
+          p = packagesBySystem.${system};
+        in
+        {
+          default = {
+            type = "app";
+            program = "${p.lcn-node}/bin/lcn-node";
+            meta.description = "Run a local 5-module Logos Core devnet node under logosd";
+          };
+          logosctl = {
+            type = "app";
+            program = "${p.logosctl}/bin/logosctl";
+            meta.description = "Logos Core daemon CLI (logosctl)";
+          };
+        }
+      );
+
+      checks = forAllSystems (
+        system:
+        import ./nix/checks.nix {
+          pkgs = (logos-sdk-nim.lib.forSystem system).pkgs;
+          packages = packagesBySystem.${system};
+        }
+      );
+    };
+}

@@ -1,0 +1,803 @@
+#!/usr/bin/env bash
+# Ported 18-case launcher lifecycle check suite for lcn-node L2
+# (5 modules: storage, lez_rln, rln, delivery, blockchain; W3-S orchestrated stop).
+#
+# Environment:
+#   LCN_NODE_PKG   path to built lcn-node package (contains bin/lcn-node, libexec/lcn-node)
+#   LCN_CHECK_DIR  short working directory for test data dirs (default: /tmp/lcn/lc)
+
+set -u
+
+PKG="${LCN_NODE_PKG:?set LCN_NODE_PKG to built lcn-node package}"
+LC="${LCN_CHECK_DIR:-/tmp/lcn/lc}"
+LN="$PKG/bin/lcn-node"
+INNER="$PKG/libexec/lcn-node"
+RLN_REG="logos:devnet:0000000000000000000000000000000000000000000000000000000000000001"
+T0=$SECONDS
+
+step() { printf '\n--- [+%ds] %s ---\n' "$((SECONDS - T0))" "$*"; }
+die() { echo "launcher_check: $*" >&2; exit 1; }
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+[ -x "$LN" ] || die "missing $LN"
+[ -x "$INNER" ] || die "missing $INNER"
+[ -e "$LC" ] && die "$LC exists: remove it first"
+mkdir -p "$LC/runs"
+
+# Extract wrapped env values from bin/lcn-node (handles both --set and --set-default).
+wrapped() {
+  local v
+  v=$(sed -n "s/^export $1='\(.*\)'\$/\1/p" "$LN" | head -1)
+  if [ -z "$v" ]; then
+    v=$(sed -n "s/^export $1=\${$1-'\(.*\)'}\$/\1/p" "$LN" | head -1)
+  fi
+  printf '%s' "$v"
+}
+
+P_LOGOSD=$(wrapped LCN_NODE_LOGOSD)
+P_LOGOSCTL=$(wrapped LCN_NODE_LOGOSCTL)
+P_KEYGEN=$(wrapped LCN_NODE_KEYGEN)
+P_HOST="${LCN_NODE_MODULE_HOST:-$(wrapped LCN_NODE_MODULE_HOST)}"
+P_SPKG=$(wrapped LCN_NODE_STORAGE_MODULE)
+P_LRPKG=$(wrapped LCN_NODE_LEZ_RLN_MODULE)
+P_RPKG=$(wrapped LCN_NODE_RLN_MODULE)
+P_DPKG=$(wrapped LCN_NODE_DELIVERY_MODULE)
+P_BPKG=$(wrapped LCN_NODE_BLOCKCHAIN_MODULE)
+P_BDEP=$(wrapped LCN_NODE_BLOCKCHAIN_DEPLOYMENT)
+P_BSCFG=$(wrapped LCN_NODE_BLOCKCHAIN_STANDALONE_CFG)
+P_SFETCH=$(wrapped LCN_NODE_STORAGE_FETCH_CDDL)
+
+for v in P_LOGOSD P_LOGOSCTL P_KEYGEN P_HOST P_SPKG P_LRPKG P_RPKG P_DPKG P_BPKG P_BDEP P_BSCFG P_SFETCH; do
+  [ -n "${!v}" ] || die "wrapper $LN missing ${v}"
+  echo "$v=${!v}"
+done
+
+case "$(uname -s)" in Darwin) LIMIT=75; EXT=dylib ;; *) LIMIT=79; EXT=so ;; esac
+probe=$LC/d1/session
+[ ${#probe} -le $LIMIT ] ||
+  die "$probe is ${#probe} bytes, over $LIMIT: set LCN_CHECK_DIR to a shorter path"
+
+# A check that fails records it and the next one runs.
+set +e
+
+declare -a RESULT
+pass() { RESULT[$1]="pass"; echo "CHECK $1 PASS: $2"; }
+fail() { RESULT[$1]="FAIL: $2"; echo "CHECK $1 FAIL: $2"; }
+
+RUNS=0
+LPID=""
+CUR=""
+newout() {
+  RUNS=$((RUNS + 1))
+  LOUT=$LC/runs/$(printf %02d $RUNS)-$1.out
+}
+
+launch() {
+  local name=$1 dir=$2
+  shift 2
+  CUR=$dir
+  newout "$name"
+  echo "  [run] lcn-node --data-dir $dir $* > $LOUT"
+  "$LN" --data-dir "$dir" "$@" >"$LOUT" 2>&1 &
+  LPID=$!
+}
+
+launch_inner() {
+  local name=$1 dir=$2 vars=$3
+  shift 3
+  CUR=$dir
+  newout "$name"
+  echo "  [run] $vars libexec/lcn-node --data-dir $dir $* > $LOUT"
+  # shellcheck disable=SC2086
+  env \
+    LCN_NODE_LOGOSD="$P_LOGOSD" \
+    LCN_NODE_LOGOSCTL="$P_LOGOSCTL" \
+    LCN_NODE_KEYGEN="$P_KEYGEN" \
+    LCN_NODE_MODULE_HOST="$P_HOST" \
+    LCN_NODE_STORAGE_MODULE="$P_SPKG" \
+    LCN_NODE_LEZ_RLN_MODULE="$P_LRPKG" \
+    LCN_NODE_RLN_MODULE="$P_RPKG" \
+    LCN_NODE_DELIVERY_MODULE="$P_DPKG" \
+    LCN_NODE_BLOCKCHAIN_MODULE="$P_BPKG" \
+    LCN_NODE_BLOCKCHAIN_DEPLOYMENT="$P_BDEP" \
+    LCN_NODE_BLOCKCHAIN_STANDALONE_CFG="$P_BSCFG" \
+    LCN_NODE_STORAGE_FETCH_CDDL="$P_SFETCH" \
+    $vars "$INNER" --data-dir "$dir" "$@" >"$LOUT" 2>&1 &
+  LPID=$!
+}
+
+await_line() {
+  local i
+  for i in $(seq 1 $(($2 * 10))); do
+    grep -q -- "$1" "$LOUT" && return 0
+    kill -0 "$LPID" 2>/dev/null || break
+    sleep 0.1
+  done
+  grep -q -- "$1" "$LOUT"
+}
+
+await_exit() {
+  local i
+  for i in $(seq 1 $(($1 * 10))); do
+    kill -0 "$LPID" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$LPID" 2>/dev/null; then
+    LCODE=running
+    return 1
+  fi
+  wait "$LPID"
+  LCODE=$?
+  LPID=""
+  return 0
+}
+
+logosd_pid() { cat "$1/logs/logosd.pid" 2>/dev/null || echo 0; }
+alive() { [ "${1:-0}" -gt 0 ] && kill -0 "$1" 2>/dev/null; }
+
+note_logosd() {
+  local p
+  p=$(logosd_pid "$CUR")
+  [ "$p" -gt 0 ] && echo "$p" >>"$LC/logosd-pids"
+  return 0
+}
+
+ready() {
+  local r=0
+  await_line "the node is ready" "${1:-600}" || r=1
+  note_logosd
+  return $r
+}
+
+stop_run() {
+  [ -n "$LPID" ] || return 0
+  kill -INT "$LPID" 2>/dev/null || true
+  await_exit 180
+}
+
+leftover() {
+  if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+    stop_run || { kill -KILL "$LPID" 2>/dev/null || true; wait "$LPID" 2>/dev/null || true; }
+  fi
+  LPID=""
+  local d
+  for d in "$LC"/d*; do
+    [ -d "$d/session" ] && "$LN" --data-dir "$d" stop >/dev/null 2>&1 || true
+  done
+}
+trap leftover EXIT
+
+hosts() {
+  local p
+  [ -s "$LC/logosd-pids" ] || return 0
+  for p in $(sort -u "$LC/logosd-pids"); do
+    pgrep -fx "logos-module-host --parent=$p" || true
+  done | tr '\n' ' '
+}
+
+no_hosts() {
+  local i
+  for i in $(seq 1 150); do
+    [ -z "$(hosts)" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+lj() { "$LN" --data-dir "$1" ctl --json --timeout 120000 "${@:2}"; }
+states() {
+  lj "$1" module ls | jq -r '.result.modules[] | "\(.instance)=\(.state)"' | tr '\n' ' '
+}
+
+all_ready() {
+  local s inst ds
+  s=$(states "$1")
+  for inst in storage lez_rln rln delivery blockchain; do
+    case " $s " in *" ${inst}=ready "*) ;; *) return 1 ;; esac
+  done
+  ds=$(lj "$1" call delivery_module node_state | jq -r .result.state)
+  [ "$ds" = "running" ]
+}
+
+ksum() {
+  local f="$1/session/state/modules/blockchain/keystore.yaml"
+  [ -f "$f" ] && sha256_file "$f"
+}
+
+height() { lj "$1" call blockchain_module cryptarchia_info | jq -r '.result.height'; }
+
+rises() {
+  local h1 h2 i
+  h1=$(height "$1")
+  for i in $(seq 1 36); do
+    sleep 5
+    h2=$(height "$1")
+    [ "$h2" -gt "$h1" ] && return 0
+  done
+  return 1
+}
+
+devnet_keys() {
+  local a k
+  a=$(lj "$1" call blockchain_module known_addresses | jq -r '.result.addresses[]' | tr '\n' ' ')
+  for k in 39e16b43 852efb44 9750fa86 cce97963 e3635f20; do
+    case " $a" in *" $k"*) ;; *) return 1 ;; esac
+  done
+}
+
+run_ready() {
+  launch "$1" "$2"
+  ready || { echo "  not ready: $(tail -5 "$LOUT")"; leftover; return 1; }
+  stop_run || return 1
+  [ "$LCODE" = 0 ] && no_hosts
+}
+
+D1=$LC/d1
+D9=$LC/d9
+
+# --- 1. First run -------------------------------------------------------------
+step "check 1: the first run in a fresh data directory"
+launch first "$D1"
+if ready 600 && all_ready "$D1"; then
+  pass 1 "ready, all 5 instances ready and delivery running ($(states "$D1"))"
+else
+  fail 1 "not ready: $(tail -10 "$LOUT")"
+fi
+
+# --- 2. lcn-node ctl across all 5 modules -------------------------------------
+step "check 2: lcn-node ctl runs calls on all 5 modules"
+c2() {
+  local sample=$LC/sample.bin r up cid down hex want got
+  head -c 65536 /dev/urandom >"$sample"
+  r=$(lj "$D1" call storage_module storage.upload_init) || return 1
+  up=$(printf '%s' "$r" | jq -r .result.session)
+  lj "$D1" call storage_module storage.upload_chunk "session=$up" "data=@$sample" >/dev/null || return 1
+  r=$(lj "$D1" call storage_module storage.upload_finalize "session=$up") || return 1
+  cid=$(printf '%s' "$r" | jq -r .result.cid)
+  echo "$cid" >"$LC/cid"
+  r=$(lj "$D1" call storage_module storage.download_init "cid=$cid" local=true) || return 1
+  down=$(printf '%s' "$r" | jq -r .result.session)
+  hex=""
+  while :; do
+    r=$(lj "$D1" call storage_module storage.download_chunk "session=$down") || return 1
+    hex="$hex$(printf '%s' "$r" | jq -j .result.data)"
+    [ "$(printf '%s' "$r" | jq -r .result.eof)" = true ] && break
+  done
+  want=$(od -An -v -tx1 "$sample" | tr -d ' \n')
+  [ "$want" = "$hex" ] || { echo "  storage bytes differ"; return 1; }
+  echo "  storage: 65536 bytes round-tripped (cid $cid)"
+
+  r=$(lj "$D1" call lez_rln_module wallet_status) || return 1
+  [ "$(printf '%s' "$r" | jq -r .status)" = ok ] || return 1
+  echo "  lez_rln: wallet_status ok"
+
+  r=$(lj "$D1" call rln_module get_memberships "registry_id=$RLN_REG") || return 1
+  [ "$(printf '%s' "$r" | jq -r .status)" = ok ] || return 1
+  echo "  rln: get_memberships ok"
+
+  r=$(lj "$D1" call delivery_module node_info field=rln-mounted) || return 1
+  [ "$(printf '%s' "$r" | jq -r .result.value)" = true ] || return 1
+  lj "$D1" call delivery_module subscribe content_topic=/logos/1/lc/proto >/dev/null || return 1
+  printf 'lc-msg' >"$LC/msg.bin"
+  r=$(lj "$D1" call delivery_module send content_topic=/logos/1/lc/proto "payload=@$LC/msg.bin") || return 1
+  [ "$(printf '%s' "$r" | jq -r .status)" = ok ] || return 1
+  echo "  delivery: rln-mounted=true, subscribe & send ok"
+
+  rises "$D1" || { echo "  blockchain height did not rise"; return 1; }
+  devnet_keys "$D1" || { echo "  wallet lacks devnet addresses"; return 1; }
+  r=$(lj "$D1" call blockchain_module known_addresses) || return 1
+  lj "$D1" call blockchain_module balance "address=$(printf '%s' "$r" | jq -r '.result.addresses[0]')" >/dev/null || return 1
+  got=$("$LN" --data-dir "$D1" ctl --json --timeout 120000 subscribe blockchain_module \
+    chain_progress --for 15s | wc -l | tr -d ' ')
+  echo "  blockchain: height rose, wallet ok, chain_progress events in 15 s: $got"
+  [ "$got" -gt 0 ] || return 1
+
+  got=$(hosts | wc -w | tr -d ' ')
+  echo "  Module Hosts: $got ($(hosts))"
+  [ "$got" = 6 ]
+}
+if c2; then
+  pass 2 "all 5 modules exercised, events received; 6 Module Hosts"
+else
+  fail 2 "a ctl call failed or not 6 Module Hosts"
+fi
+
+# --- 3. SIGINT (W3-S stop) ----------------------------------------------------
+step "check 3: SIGINT to the launcher (W3-S stop)"
+H1=$(height "$D1")
+echo "$H1" >"$LC/height"
+lpid=$(logosd_pid "$D1")
+stop_run
+if [ "$LCODE" = 0 ] && grep -q "with 6 Module Hosts" "$LOUT" &&
+  grep -q -- "--- daemon stop --wait" "$LOUT" && ! grep -q -- "--- storage.stop" "$LOUT" &&
+  ! grep -q "lcn-node: SIGTERM to logosd (pid" "$LOUT" && ! alive "$lpid" && no_hosts; then
+  pass 3 "exit 0, W3-S daemon stop, logosd gone, none of its 6 Module Hosts left"
+else
+  fail 3 "exit $LCODE; hosts left: $(hosts); $(tail -5 "$LOUT")"
+fi
+
+# --- 4. Second run ------------------------------------------------------------
+step "check 4: the second run: same keystore, state kept, all 5 started again"
+K1=$(ksum "$D1")
+launch second "$D1"
+c4() {
+  ready || return 1
+  all_ready "$D1" || return 1
+  [ "$(ksum "$D1")" = "$K1" ] || { echo "  keystore changed"; return 1; }
+  ! grep -q "first run" "$LOUT" || { echo "  first run ran again"; return 1; }
+  local h m
+  h=$(height "$D1")
+  [ "$h" -ge "$(cat "$LC/height")" ] || { echo "  height regressed: $h"; return 1; }
+  lj "$D1" call storage_module storage.download_init "cid=$(cat "$LC/cid")" local=true >/dev/null ||
+    { echo "  storage lost file"; return 1; }
+  for m in "storage_module storage" "lez_rln_module lez_rln" "rln_module rln" "delivery_module delivery" "blockchain_module blockchain"; do
+    set -- $m
+    [ "$(lj "$D1" module status "$1" --instance "$2" | jq -r .result.execution.intent)" = requested ] ||
+      return 1
+  done
+  echo "  keystore $K1, height $h (was $(cat "$LC/height")), file present, all 5 intents requested"
+}
+if c4 && stop_run && [ "$LCODE" = 0 ]; then
+  pass 4 "ready, same keystore, state kept, all 5 resumed by the orchestrator"
+else
+  fail 4 "$(tail -5 "$LOUT")"
+  leftover
+fi
+
+# --- 5. Another path, equal bytes ---------------------------------------------
+step "check 5: another storage package path with equal bytes"
+cp -R "$P_SPKG" "$LC/storage-copy"
+chmod -R u+w "$LC/storage-copy"
+launch_inner otherpath "$D1" "LCN_NODE_STORAGE_MODULE=$LC/storage-copy"
+if ready && grep -q "set again" "$LOUT" && grep -q "the storage library: .* -> $LC/storage-copy" "$LOUT" &&
+  ! grep -q "changed by hand" "$LOUT" && all_ready "$D1" && stop_run && [ "$LCODE" = 0 ]; then
+  cp "$D1/config/daemon-config.cbor" "$LC/copy-config.cbor"
+  if run_ready back "$D1" && grep -q "the storage library: $LC/storage-copy/.* -> " "$LOUT" &&
+    ! grep -q "changed by hand" "$LOUT"; then
+    newout handset
+    "$LN" --data-dir "$D1" ctl daemon config set "@$LC/copy-config.cbor" >"$LOUT" 2>&1
+    cat "$LOUT"
+    launch afterhand "$D1"
+    if ready && grep -q "changed by hand" "$LOUT" &&
+      grep -q "the storage library: $LC/storage-copy/.* -> " "$LOUT" && all_ready "$D1" &&
+      stop_run && [ "$LCODE" = 0 ]; then
+      kept=$(ls "$D1"/logs/replaced-configuration-*.cbor 2>/dev/null | head -1)
+      grep "changed by hand" "$LOUT"
+      if [ -n "$kept" ] && cmp -s "$kept" "$LC/copy-config.cbor" &&
+        [ "$(stat -c %a "$kept" 2>/dev/null || stat -f %Lp "$kept")" = 600 ]; then
+        pass 5 "set again (storage's path), ready; and back; hand set replaced & kept 0600"
+      else
+        fail 5 "replaced bytes: ${kept:-none kept}"
+      fi
+    else
+      fail 5 "after hand set: $(tail -5 "$LOUT")"
+    fi
+  else
+    fail 5 "run back: $(tail -5 "$LOUT")"
+  fi
+else
+  fail 5 "$(tail -8 "$LOUT")"
+  leftover
+fi
+
+# --- 6. Session path too long -------------------------------------------------
+step "check 6: a session path longer than $LIMIT bytes"
+long=$LC/$(printf 'x%.0s' $(seq 1 80))
+newout toolong
+"$LN" --data-dir "$long" >"$LOUT" 2>&1
+code=$?
+cat "$LOUT"
+if [ $code = 1 ] && grep -q "at most $LIMIT" "$LOUT" && [ ! -e "$long" ]; then
+  pass 6 "refused with the limit ($LIMIT), nothing written"
+else
+  fail 6 "exit $code"
+fi
+
+# --- 7. logosd killed under launcher ------------------------------------------
+step "check 7: logosd killed under the launcher"
+launch killed "$D1"
+if ready; then
+  lpid=$(logosd_pid "$D1")
+  kill -KILL "$lpid"
+  await_exit 60
+  out7=$LOUT
+  code7=$LCODE
+  if [ "$code7" = 137 ] && grep -q "was ended by SIGKILL" "$out7" && no_hosts; then
+    if run_ready afterkill "$D1"; then
+      pass 7 "reported, exit 137, no Module Host left, next run ready"
+    else
+      fail 7 "next run: $(tail -5 "$LOUT")"
+    fi
+  else
+    fail 7 "exit $code7; hosts: $(hosts); $(tail -5 "$out7")"
+  fi
+else
+  fail 7 "not ready"
+fi
+leftover
+
+# --- 8. Changed library -------------------------------------------------------
+step "check 8: a blockchain library with other bytes"
+cp -R "$P_BPKG" "$LC/bc-changed"
+chmod -R u+w "$LC/bc-changed"
+printf '\0' >>"$LC/bc-changed/lib/liblogos_blockchain_module.$EXT"
+before=$(cd "$D1" && find . -type f -not -path './session/*' -print0 | xargs -0 $(command -v sha256sum >/dev/null && echo sha256sum || echo "shasum -a 256") | sort)
+launch_inner changedlib "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
+await_exit 120
+cat "$LOUT"
+after=$(cd "$D1" && find . -type f -not -path './session/*' -print0 | xargs -0 $(command -v sha256sum >/dev/null && echo sha256sum || echo "shasum -a 256") | sort)
+if [ "$LCODE" = 1 ] && grep -q "the blockchain library's BLAKE3-256" "$LOUT" &&
+  ! grep -q "logosd started" "$LOUT" && [ "$before" = "$after" ]; then
+  if run_ready samebuild "$D1"; then
+    pass 8 "refused, difference named, nothing written; making build still starts it"
+  else
+    fail 8 "making build: $(tail -5 "$LOUT")"
+  fi
+else
+  fail 8 "exit $LCODE, files changed: $([ "$before" = "$after" ] && echo no || echo yes)"
+fi
+
+# --- 9. Interrupted first run -------------------------------------------------
+step "check 9: a first run interrupted after logosctl init, before the keystore"
+shim=$LC/logosctl-interrupts-after-init
+cat >"$shim" <<EOF
+#!$(command -v bash)
+"$P_LOGOSCTL" "\$@"
+rc=\$?
+case " \$* " in *" init "*) [ \$rc = 0 ] && kill -INT \$PPID && sleep 3 ;; esac
+exit \$rc
+EOF
+chmod +x "$shim"
+launch_inner interrupted "$D9" "LCN_NODE_LOGOSCTL=$shim"
+await_exit 300
+cat "$LOUT"
+if [ "$LCODE" = 130 ] && [ -e "$D9/lcn-node.creating" ] && [ ! -e "$D9/lcn-node.json" ] &&
+  [ -d "$D9/session" ] && [ -z "$(ksum "$D9")" ]; then
+  echo "  left: lcn-node.creating, session/ without keystore"
+  launch completes "$D9"
+  if ready 600 && grep -q "unfinished first run" "$LOUT" && [ -e "$D9/lcn-node.json" ] &&
+    [ ! -e "$D9/lcn-node.creating" ] && devnet_keys "$D9" && rises "$D9"; then
+    stop_run
+    pass 9 "exit 130 left unfinished first run; next run completed it with devnet keys & blocks"
+  else
+    fail 9 "next run: $(tail -5 "$LOUT")"
+  fi
+else
+  fail 9 "exit $LCODE"
+fi
+leftover
+
+# --- 10. Ctrl+C during start --------------------------------------------------
+step "check 10: SIGINT during the start"
+launch duringstart "$D1"
+if await_line "logosd started" 120; then
+  note_logosd
+  kill -INT "$LPID"
+  await_exit 180
+  lpid=$(logosd_pid "$D1")
+  cat "$LOUT"
+  if [ "$LCODE" = 130 ] && grep -q "during the start" "$LOUT" && ! alive "$lpid" && no_hosts &&
+    ! pgrep -f "logosctl --session-dir $D1/session" >/dev/null; then
+    if run_ready afterstart "$D1"; then
+      pass 10 "exit 130, stop ran, no process left, next run ready"
+    else
+      fail 10 "next run: $(tail -5 "$LOUT")"
+    fi
+  else
+    fail 10 "exit $LCODE"
+  fi
+else
+  fail 10 "logosd did not start"
+fi
+leftover
+
+# --- 11. SIGTERM, SIGHUP, and closed terminal PTY -----------------------------
+step "check 11: SIGTERM, SIGHUP, and closed terminal to the launcher"
+ok11=1
+for sig in TERM HUP; do
+  launch "sig$sig" "$D1"
+  if ready; then
+    lpid=$(logosd_pid "$D1")
+    kill -"$sig" "$LPID"
+    await_exit 180
+    if [ "$LCODE" = 0 ] && grep -q "SIG$sig" "$LOUT" && grep -q -- "--- daemon stop --wait" "$LOUT" &&
+      ! alive "$lpid" && no_hosts; then
+      echo "  SIG$sig: exit 0, stop ran, no Module Host left"
+    else
+      ok11=0
+      echo "  SIG$sig: exit $LCODE: $(tail -5 "$LOUT")"
+    fi
+  else
+    ok11=0
+  fi
+  leftover
+done
+
+cat >"$LC/hangup.py" <<'PY'
+import os, pty, select, signal, sys, time
+shell, command, out = sys.argv[1:4]
+name = os.path.basename(shell)
+argv = {"zsh": [shell, "-f", "-i"], "bash": [shell, "--norc", "--noprofile", "-i"]}.get(
+    name, [shell, "-i"])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(shell, argv)
+log = open(out, "wb")
+seen = b""
+def note(text):
+    log.write(b"\n[hangup.py: " + text.encode() + b"]\n"); log.flush()
+def read(until, seconds):
+    global seen
+    end = time.time() + seconds
+    while time.time() < end:
+        if any(u in seen for u in until):
+            return True
+        r, _, _ = select.select([fd], [], [], 0.5)
+        if not r:
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            return False
+        if not chunk:
+            return False
+        log.write(chunk); log.flush(); seen += chunk
+    return any(u in seen for u in until)
+read([], 1)
+os.write(fd, command.encode() + b"\n")
+failed = [b"the start failed", b"during the start", b"is not the one", b"another lcn-node",
+          b"already runs", b"cannot", b"is taken"]
+read([b"the node is ready"] + failed, 600)
+if b"the node is ready" not in seen:
+    note("not ready")
+    sys.exit(1)
+read([b"Ctrl+C stops the node"], 30)
+try:
+    note("the terminal's foreground group %d, the shell's pid %d" % (os.tcgetpgrp(fd), pid))
+except OSError as e:
+    note("the terminal's foreground group: %s" % e)
+os.kill(pid, signal.SIGHUP)
+note("SIGHUP to the shell")
+read([b"Module Host left"], 200)
+read([b"\x00never"], 10)
+PY
+
+newout closedterminal
+tshell=$(command -v bash || echo /bin/sh)
+echo "  [run] lcn-node --data-dir $D1 on PTY ($tshell), then SIGHUP to shell"
+python3 "$LC/hangup.py" "$tshell" "'$LN' --data-dir '$D1'" "$LOUT"
+LPID=""
+lpid=$(logosd_pid "$D1")
+CUR=$D1
+note_logosd
+tr -d '\r' <"$LOUT" | sed -n '/hangup.py/,$p'
+job=$(sed -n 's/.*the terminal.s foreground group \([0-9][0-9]*\),.*/\1/p' "$LOUT" | head -1)
+t11=$SECONDS
+ended=0
+for i in $(seq 1 900); do
+  alive "${job:-0}" || alive "$lpid" || { ended=1; break; }
+  sleep 0.1
+done
+t11=$((SECONDS - t11))
+err=$D1/logs/logosd.err
+echo "  launcher (pid ${job:-?}) and logosd (pid $lpid) ended: $ended, $t11 s after terminal closed"
+if [ -n "$job" ] && [ $ended = 1 ] && grep -q "the node is ready" "$LOUT" &&
+  grep -q "logosctl: shutdown_runtime from .*: OK" "$err" && grep -q "info: stopped" "$err" &&
+  ! grep -q "SIGTERM: shutting down" "$err" && ! grep -q "SIGHUP: " "$err" && no_hosts; then
+  echo "  closed terminal: control stop, no signal to logosd, 0 Module Hosts left"
+else
+  ok11=0
+  echo "  closed terminal failed: $(tr -d '\r' <"$LOUT" | tail -5)"
+fi
+leftover
+if [ $ok11 = 1 ]; then
+  pass 11 "SIGTERM, SIGHUP, and closed terminal PTY: same clean stop as check 3"
+else
+  fail 11 "see above"
+fi
+
+# --- 12. Launcher killed with SIGKILL -----------------------------------------
+step "check 12: the launcher killed with SIGKILL"
+launch orphan "$D1"
+c12() {
+  ready || return 1
+  local lpid
+  lpid=$(logosd_pid "$D1")
+  kill -KILL "$LPID"
+  wait "$LPID" 2>/dev/null
+  LPID=""
+  sleep 1
+  alive "$lpid" || { echo "  logosd ended with launcher"; return 1; }
+  all_ready "$D1" || return 1
+  echo "  logosd $lpid runs on, all 5 ready"
+  newout refused
+  "$LN" --data-dir "$D1" >"$LOUT" 2>&1 && return 1
+  cat "$LOUT"
+  grep -q "already runs" "$LOUT" && grep -q "lcn-node --data-dir $D1 stop" "$LOUT" || return 1
+  newout stop
+  "$LN" --data-dir "$D1" stop >"$LOUT" 2>&1 || { cat "$LOUT"; return 1; }
+  cat "$LOUT"
+  ! alive "$lpid" && no_hosts || return 1
+  run_ready afterorphan "$D1"
+}
+if c12; then
+  pass 12 "logosd kept running; next run refused with stop line; lcn-node stop; then a run"
+else
+  fail 12 "$(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 13. Second launcher ------------------------------------------------------
+step "check 13: a second launcher on the same data directory"
+launch first13 "$D1"
+c13() {
+  ready || return 1
+  local first=$LPID lpid out
+  lpid=$(logosd_pid "$D1")
+  out=$LC/runs/second-launcher.out
+  "$LN" --data-dir "$D1" >"$out" 2>&1 && return 1
+  cat "$out"
+  grep -q "another lcn-node (pid $first) runs on" "$out" || return 1
+  kill -0 "$first" && alive "$lpid" && all_ready "$D1" || return 1
+  [ "$(logosd_pid "$D1")" = "$lpid" ] || return 1
+  stop_run && [ "$LCODE" = 0 ]
+}
+if c13; then pass 13 "refused naming the first; the first untouched"; else fail 13 "$(tail -5 "$LOUT")"; fi
+leftover
+
+# --- 14. Escalation (second and third SIGINT during held stop) ----------------
+step "check 14: a second and a third SIGINT during a stop held open"
+launch escalate "$D1"
+c14() {
+  ready || return 1
+  local lpid
+  lpid=$(logosd_pid "$D1")
+  kill -STOP "$lpid"
+  kill -INT "$LPID"
+  await_line "--- daemon stop --wait" 10 || return 1
+  sleep 2
+  kill -INT "$LPID"
+  await_line "SIGTERM to logosd" 10 || return 1
+  sleep 2
+  kill -INT "$LPID"
+  await_line "SIGKILL to logosd" 10 || return 1
+  await_exit 60 || return 1
+  cat "$LOUT"
+  echo "  launcher exited $LCODE"
+  ! alive "$lpid" && no_hosts || return 1
+  run_ready afterescalation "$D1"
+}
+if c14; then
+  pass 14 "SIGTERM then SIGKILL to logosd; logosd gone, 0 Module Hosts; next run ready"
+else
+  fail 14 "$(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 18. Stopped intent -------------------------------------------------------
+step "check 18: an instance stopped by hand, then a new run"
+launch stopbyhand "$D1"
+c18() {
+  ready || return 1
+  lj "$D1" module stop storage_module --instance storage >/dev/null || return 1
+  lj "$D1" module wait storage_module --instance storage --state unloaded >/dev/null || return 1
+  stop_run && [ "$LCODE" = 0 ] || return 1
+  local t0=$SECONDS
+  launch named "$D1"
+  ready 120 || return 1
+  echo "  ready in $((SECONDS - t0)) s"
+  grep -q "storage (storage_module) is stopped" "$LOUT" &&
+    grep -q "lcn-node --data-dir $D1 ctl module start storage_module --instance storage" "$LOUT" &&
+    [ $((SECONDS - t0)) -lt 120 ] || return 1
+  "$LN" --data-dir "$D1" ctl module start storage_module --instance storage >/dev/null &&
+    lj "$D1" module wait storage_module --instance storage --state ready >/dev/null &&
+    all_ready "$D1" || return 1
+  echo "  started again with named line: all 5 ready"
+  stop_run && [ "$LCODE" = 0 ]
+}
+if c18; then pass 18 "named with start line, not waited for; that line starts it"; else fail 18 "$(tail -5 "$LOUT")"; fi
+leftover
+
+# --- 15. Stop after a failed start --------------------------------------------
+step "check 15: a stop after a failed start (storage key 0644) still shuts down cleanly"
+key=$D1/session/state/modules/storage/key
+[ -f "$key" ] || echo "  no $key"
+chmod 644 "$key"
+t15=$SECONDS
+launch failedstart "$D1"
+await_exit 400
+t15=$((SECONDS - t15))
+note_logosd
+cat "$LOUT"
+chmod 600 "$key"
+echo "  the run took $t15 s"
+if [ "$LCODE" = 1 ] && grep -q "the start failed: storage failed" "$LOUT" &&
+  grep -q -- "--- daemon stop --wait" "$LOUT" && grep -q "logosd exited with status 0" "$LOUT" &&
+  [ "$t15" -lt 150 ] && no_hosts; then
+  pass 15 "failed start triggered clean W3-S stop, logosd exited 0, launcher exit 1, 0 Module Hosts"
+else
+  fail 15 "exit $LCODE"
+fi
+leftover
+step "after check 15: storage key 0600 again, restore all 5 ready"
+launch restore "$D1"
+if ready 400 && all_ready "$D1"; then
+  echo "  all 5 restored and ready"
+else
+  echo "  restore failed: $(tail -5 "$LOUT")"
+fi
+stop_run
+leftover
+
+# --- 16. Taken blockchain port ------------------------------------------------
+step "check 16: a taken blockchain port"
+port=$(jq -r .choices.blockchain_port "$D1/lcn-node.json")
+perl -MIO::Socket::INET -e '
+  my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $ARGV[0], Proto => "udp")
+    or die "bind: $!";
+  sleep 120;' "$port" &
+holder=$!
+sleep 1
+newout takenport
+"$LN" --data-dir "$D1" >"$LOUT" 2>&1
+code=$?
+kill "$holder" 2>/dev/null
+wait "$holder" 2>/dev/null
+cat "$LOUT"
+if [ $code = 1 ] && grep -q "swarm port $port on 127.0.0.1 is taken" "$LOUT" && ! grep -q "logosd started" "$LOUT"; then
+  pass 16 "port $port named before the start"
+else
+  fail 16 "exit $code"
+fi
+
+# --- 17. reset ----------------------------------------------------------------
+step "check 17: reset"
+c17() {
+  local plain=$LC/plain out=$LC/runs/reset.out
+  mkdir -p "$plain"
+  echo mine >"$plain/mine.txt"
+  "$LN" --data-dir "$plain" reset --yes >"$out" 2>&1 && return 1
+  cat "$out"
+  grep -q "holds no lcn-node marker" "$out" && [ -e "$plain/mine.txt" ] || return 1
+  launch resetwhile "$D9"
+  ready || return 1
+  "$LN" --data-dir "$D9" reset --yes >"$out" 2>&1 && return 1
+  cat "$out"
+  grep -q "another lcn-node (pid $LPID) runs on" "$out" && [ -e "$D9/lcn-node.json" ] || return 1
+  stop_run && [ "$LCODE" = 0 ] || return 1
+  echo no | "$LN" --data-dir "$D9" reset >"$out" 2>&1 && return 1
+  cat "$out"
+  grep -q "not confirmed" "$out" && [ -e "$D9/lcn-node.json" ] || return 1
+  echo mine >"$D9/mine.txt"
+  echo reset | "$LN" --data-dir "$D9" reset >"$out" 2>&1 || { cat "$out"; return 1; }
+  cat "$out"
+  [ "$(ls -A "$D9")" = mine.txt ] || { ls -A "$D9"; return 1; }
+  "$LN" --data-dir "$D1" reset --yes >"$out" 2>&1 || { cat "$out"; return 1; }
+  cat "$out"
+  [ ! -e "$D1" ]
+}
+if c17; then
+  pass 17 "refused without marker and while running; unconfirmed: nothing; confirmed: only its entries"
+else
+  fail 17 "see above"
+fi
+leftover
+
+# --- Summary ------------------------------------------------------------------
+step "the checks"
+n=0
+for i in $(seq 1 18); do
+  r=${RESULT[$i]:-not run}
+  [ "$r" = pass ] && n=$((n + 1))
+  printf '%2d  %s\n' "$i" "$r"
+done
+echo "$n/18 passed (total $((SECONDS - T0))s)"
+[ $n = 18 ] || die "$((18 - n)) check(s) did not pass"
+echo "LAUNCHER_CHECK_ALL_OK"

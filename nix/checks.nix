@@ -1,0 +1,73 @@
+{
+  pkgs,
+  packages,
+}:
+let
+  lib = pkgs.lib;
+  isLinux = pkgs.stdenv.hostPlatform.isLinux;
+  inherit (packages) lcn-node logosd;
+
+  # [G272] In the Nix Linux build sandbox, store paths are owned by `nobody` (65534),
+  # which logosd refuses for `module_host`. Copy logos-module-host to a builder-owned
+  # directory so the sandbox check runs identically to a real deployment.
+  sandboxHostSetup = ''
+    mkdir -p "$TMPDIR/host"
+    cp "${logosd}/libexec/logos-core/logos-module-host" "$TMPDIR/host/logos-module-host"
+    chmod 0755 "$TMPDIR/host/logos-module-host"
+    export LCN_NODE_MODULE_HOST="$TMPDIR/host/logos-module-host"
+  '';
+in
+{
+  e2e =
+    pkgs.runCommand "lcn-node-e2e"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.jq
+          pkgs.gnugrep
+          pkgs.gnused
+          pkgs.gawk
+          pkgs.diffutils
+          pkgs.procps
+        ]
+        ++ lib.optionals isLinux [ pkgs.iproute2 ];
+      }
+      ''
+        set -euo pipefail
+        ${sandboxHostSetup}
+        # [G58] Short path under /tmp/lcn so unix socket sun_path stays well under 79 bytes.
+        rm -rf /tmp/lcn/e2e
+        mkdir -p /tmp/lcn/e2e
+        export LCN_NODE_BIN="${lcn-node}/bin/lcn-node"
+        export LCN_E2E_DIR="/tmp/lcn/e2e"
+        bash "${../tests/e2e_full_node.sh}" 2>&1 | tee "$out"
+      '';
+
+  launcher =
+    pkgs.runCommand "lcn-node-launcher"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.jq
+          pkgs.gnugrep
+          pkgs.gnused
+          pkgs.gawk
+          pkgs.diffutils
+          pkgs.findutils
+          pkgs.procps
+          pkgs.perl
+          pkgs.python3
+        ];
+      }
+      ''
+        set -euo pipefail
+        ${sandboxHostSetup}
+        # [G58] Short path under /tmp/lcn so /tmp/lcn/lc/dN/session stays well under 79 bytes.
+        rm -rf /tmp/lcn/lc
+        export LCN_NODE_PKG="${lcn-node}"
+        export LCN_CHECK_DIR="/tmp/lcn/lc"
+        bash "${../tests/launcher_check.sh}" 2>&1 | tee "$out"
+      '';
+}
