@@ -29,6 +29,9 @@ let
 
   logosd = logosd-nim.packages.${system}.logosd;
   logosctl = logosd-nim.packages.${system}.logosctl;
+  lcn-pkg = logos-core-nim.packages.${system}.lcn-pkg;
+  logos-module-host = logos-core-nim.packages.${system}.logos-module-host;
+  logos-remote = logos-core-nim.packages.${system}.logos-remote;
   storage-module = logos-storage-nim.packages.${system}.storage-module;
   lez-rln-module = logos-lez-rln.packages.${system}.lez-rln-module;
   rln-module = logos-rln.packages.${system}.rln-module;
@@ -49,7 +52,7 @@ let
     }:
     nimDerivation {
       inherit pname nativeBuildInputs installPhase;
-      version = "0.2.0";
+      version = "0.4.0";
       src = lib.fileset.toSource {
         root = ./..;
         fileset = lib.fileset.unions [
@@ -75,6 +78,23 @@ let
     output = "lcn-keygen";
     installPhase = ''
       install -Dm755 build/lcn-keygen $out/bin/lcn-keygen
+    '';
+  };
+
+  lcn-pack = nimProgram {
+    pname = "lcn-pack";
+    main = "pack";
+    output = "lcn-pack";
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    installPhase = ''
+      install -Dm755 build/lcn-pack $out/libexec/lcn-pack
+      makeWrapper $out/libexec/lcn-pack $out/bin/lcn-pack \
+        --set-default LCN_NODE_MODULE_HOST ${logosd}/libexec/logos-core/logos-module-host \
+        --set LCN_NODE_STORAGE_MODULE ${storage-module} \
+        --set LCN_NODE_LEZ_RLN_MODULE ${lez-rln-module} \
+        --set LCN_NODE_RLN_MODULE ${rln-module} \
+        --set LCN_NODE_DELIVERY_MODULE ${delivery-module} \
+        --set LCN_NODE_STORAGE_FETCH_CDDL ${storageFetchCddl}
     '';
   };
 
@@ -106,8 +126,12 @@ in
   inherit
     lcn-node
     lcn-keygen
+    lcn-pack
+    lcn-pkg
     logosd
     logosctl
+    logos-module-host
+    logos-remote
     storage-module
     lez-rln-module
     rln-module

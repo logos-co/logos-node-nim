@@ -154,6 +154,16 @@
             program = "${p.logosctl}/bin/logosctl";
             meta.description = "Logos Core daemon CLI (logosctl)";
           };
+          lcn-pkg = {
+            type = "app";
+            program = "${p.lcn-pkg}/bin/lcn-pkg";
+            meta.description = "Logos Core LGX package producer & verification CLI (lcn-pkg)";
+          };
+          lcn-pack = {
+            type = "app";
+            program = "${p.lcn-pack}/bin/lcn-pack";
+            meta.description = "Stage real node modules for lcn-pkg and build packaged-node daemon configs";
+          };
         }
       );
 

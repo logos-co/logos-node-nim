@@ -5,7 +5,13 @@
 let
   lib = pkgs.lib;
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
-  inherit (packages) lcn-node logosd;
+  inherit (packages)
+    lcn-node
+    lcn-pack
+    lcn-pkg
+    logosd
+    logosctl
+    ;
 
   # [G272] In the Nix Linux build sandbox, store paths are owned by `nobody` (65534),
   # which logosd refuses for `module_host`. Copy logos-module-host to a builder-owned
@@ -69,5 +75,32 @@ in
         export LCN_NODE_PKG="${lcn-node}"
         export LCN_CHECK_DIR="/tmp/lcn/lc"
         bash "${../tests/launcher_check.sh}" 2>&1 | tee "$out"
+      '';
+
+  e2e-packaged =
+    pkgs.runCommand "lcn-node-e2e-packaged"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.jq
+          pkgs.gnugrep
+          pkgs.gnused
+          pkgs.gawk
+          pkgs.procps
+        ];
+      }
+      ''
+        set -euo pipefail
+        ${sandboxHostSetup}
+        # [G58] Short path under /tmp/lcn so unix socket sun_path stays well under 79 bytes.
+        rm -rf /tmp/lcn/pkg
+        mkdir -p /tmp/lcn/pkg
+        export LCN_LOGOSD_BIN="${logosd}/bin/logosd"
+        export LCN_LOGOSCTL_BIN="${logosctl}/bin/logosctl"
+        export LCN_PKG_BIN="${lcn-pkg}/bin/lcn-pkg"
+        export LCN_PACK_BIN="${lcn-pack}/bin/lcn-pack"
+        export LCN_PKG_E2E_DIR="/tmp/lcn/pkg"
+        bash "${../tests/e2e_packaged_node.sh}" 2>&1 | tee "$out"
       '';
 }

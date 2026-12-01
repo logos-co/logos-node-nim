@@ -119,7 +119,7 @@ proc rootOf*(path: string, interfaces: openArray[string] = []): seq[byte] =
     die(path & ": " & error)
   @(set.primary.root)
 
-proc commitment(root: seq[byte]): SchemaCommitment =
+proc commitment*(root: seq[byte]): SchemaCommitment =
   SchemaCommitment(schema_root: root)
 
 proc mapField(v: CborValue, key: string): CborValue =
@@ -230,27 +230,38 @@ proc blockchainConfigCbor*(
   )
   encodeCbor(v)
 
-proc storageConfigCbor*(): seq[byte] =
-  encodeCbor(
-    cborMap(
-      (
-        cbor"network",
-        cborMap(
-          (cbor"listen_ip", cbor(LoopbackHost)),
-          (cbor"nat", cborMap((cbor"extip", cbor(LoopbackHost)))),
-        ),
-      ),
-      (cbor"log", cborMap((cbor"level", cbor"info"))),
+proc storageConfigCbor*(
+    bootstrap: openArray[string] = [], importRoots: openArray[string] = []
+): seq[byte] =
+  var netEntries = @[
+    (cbor"listen_ip", cbor(LoopbackHost)),
+    (cbor"nat", cborMap((cbor"extip", cbor(LoopbackHost)))),
+  ]
+  if bootstrap.len > 0:
+    var bs: seq[CborValue]
+    for spr in bootstrap:
+      bs.add(cbor(spr))
+    netEntries.add((cbor"bootstrap", CborValue(kind: ckArray, items: bs)))
+  var topEntries = @[
+    (cbor"network", cborMap(netEntries)),
+    (cbor"log", cborMap((cbor"level", cbor"info"))),
+  ]
+  if importRoots.len > 0:
+    var roots: seq[CborValue]
+    for r in importRoots:
+      roots.add(cbor(r))
+    topEntries.add(
+      (cbor"files", cborMap((cbor"import_roots", CborValue(kind: ckArray, items: roots))))
     )
-  )
+  encodeCbor(cborMap(topEntries))
 
-proc lezRlnConfigCbor*(): seq[byte] =
+proc lezRlnConfigCbor*(logLevel = "info"): seq[byte] =
   ## Offline operator binding: `network` is omitted so `Binding::Operator`
   ## answers `accepted: true` locally and never contacts testnet.lez.logos.co.
   encodeCbor(
     cborMap(
       (cbor"sequencer_url", cbor(OfflineSequencerUrl)),
-      (cbor"log", cborMap((cbor"level", cbor"info"))),
+      (cbor"log", cborMap((cbor"level", cbor(logLevel)))),
     )
   )
 
@@ -292,18 +303,34 @@ proc deliveryConfigCbor*(): seq[byte] =
     )
   )
 
-proc artifact(id, path: string): LcnAppArtifact =
+proc deliveryStandaloneConfigCbor*(): seq[byte] =
+  ## Loopback-only offline delivery config without RLN route requirement
+  ## (for dynamically instantiated packaged delivery_module instances).
+  encodeCbor(
+    cborMap(
+      (cbor"listen_ip", cbor(LoopbackHost)),
+      (cbor"tcp_port", cbor(0'u64)),
+      (cbor"quic", cbor(true)),
+      (cbor"discv5", cbor(false)),
+      (cbor"discovery", cbor"none"),
+      (cbor"mix", cbor(false)),
+      (cbor"dns_name_servers", cborArray(cbor(LoopbackHost))),
+      (cbor"log_level", cbor"info"),
+    )
+  )
+
+proc artifact*(id, path: string): LcnAppArtifact =
   if not fileExists(path):
     die(path & " does not exist")
   LcnAppArtifact(id: id, local_path: path, hash: fileHash(path))
 
-proc hosted(a: LcnAppArtifact): LcnAppImplementation =
+proc hosted*(a: LcnAppArtifact): LcnAppImplementation =
   LcnAppImplementation(
     kind: LcnAppImplementationKind.Process_hosted_dynamic,
     arm_Process_hosted_dynamic: LcnAppImplementationARProcessHostedDynamicMap(artifact: a),
   )
 
-proc providerScope(
+proc providerScope*(
     root: seq[byte], kinds: openArray[LcnApActionKind], providerInstance = ""
 ): LcnApScope =
   var actions: seq[LcnApAction]
@@ -327,7 +354,7 @@ proc providerScope(
     ),
   )
 
-proc rcScope(methods: openArray[string]): LcnApScope =
+proc rcScope*(methods: openArray[string]): LcnApScope =
   var decls: seq[LcnApDecl]
   for m in methods:
     decls.add LcnApDecl(kind: LcnApDeclKind.Tstr, arm_Tstr: m)
@@ -337,7 +364,7 @@ proc rcScope(methods: openArray[string]): LcnApScope =
     arm_lcn_Ap_runtime_control: LcnApRuntimeControl(methods: Opt.some(decls)),
   )
 
-proc allowRule(instance: string, scopes: openArray[LcnApScope]): LcnApRule =
+proc allowRule*(instance: string, scopes: openArray[LcnApScope]): LcnApRule =
   var list = @scopes
   sortSet(list)
   LcnApRule(
@@ -388,7 +415,7 @@ type
     storageLib*, lezRlnLib*, rlnLib*, deliveryLib*, blockchainLib*: string
     deployment*: string
 
-proc libPath(pkgDir, baseName: string): string =
+proc libPath*(pkgDir, baseName: string): string =
   pkgDir / "lib" / (DynlibFormat % baseName)
 
 proc nodeConfig*(
@@ -549,9 +576,6 @@ proc nodeConfig*(
         ),
       ],
     ),
-    # orchestrator -> discover on storage's implemented `lcn.storage_fetch` contract
-    # so W3-S `preparation storage stop` can call `describe_provider` on `storage`
-    allowRule("orchestrator", [providerScope(storageFetch, [A.Discover])]),
     # lcn_call -> all 5 modules (+ discover on lcn.storage_fetch and blockchain v1)
     allowRule(
       CliInstance,
