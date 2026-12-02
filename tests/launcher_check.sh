@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ported 19-case launcher lifecycle check suite for lcn-node L3
+# Ported 20-case launcher lifecycle check suite for lcn-node L3
 # (7 modules: storage, lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics;
 # W3-S orchestrated stop + state-preserving `lcn-node upgrade`).
 #
@@ -777,6 +777,25 @@ fi
 step "check 19: lcn-node upgrade preserves state canary via state_transfers"
 c19() {
   printf 'lc-upgrade-canary' >"$D1/session/state/modules/blockchain/upgrade_canary.txt"
+  # A taken port stops the upgrade before it writes anything. (It used to stop
+  # it after the new instances were set, and the next upgrade dropped the move.)
+  local held_before held_after holder
+  held_before=$(cksum <"$D1/config/daemon-config.cbor")
+  perl -MIO::Socket::INET -e '
+    my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $ARGV[0], Proto => "udp")
+      or die "bind: $!";
+    sleep 120;' "$port" &
+  holder=$!
+  sleep 1
+  launch_inner upgport19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
+  await_exit 120
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] || return 1
+  grep -q "swarm port $port on 127.0.0.1 is taken" "$LOUT" || return 1
+  held_after=$(cksum <"$D1/config/daemon-config.cbor")
+  [ "$held_before" = "$held_after" ] || return 1
   launch_inner upgrade19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
   await_exit 400 || return 1
   cat "$LOUT"
@@ -793,6 +812,45 @@ if c19; then
   pass 19 "upgrade moved blockchain -> blockchain_g2 preserving keystore & canary, next run ready"
 else
   fail 19 "$(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 20. An upgrade that fails after the move is continued by the next one ----
+step "check 20: an upgrade that fails after moving the state is continued"
+c20() {
+  # A library the host cannot load: the move is applied before anything starts,
+  # then the start fails.
+  cp -R "$P_BPKG" "$LC/bc-broken"
+  chmod -R u+w "$LC/bc-broken"
+  printf 'not a library' >"$LC/bc-broken/lib/liblogos_blockchain_module.$EXT"
+  launch_inner broken20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-broken" upgrade
+  await_exit 400
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] || return 1
+  grep -q "blockchain_g2 -> blockchain_g3 (state_transfers mode=move)" "$LOUT" || return 1
+  [ -f "$D1/session/state/modules/blockchain_g3/upgrade_canary.txt" ] || return 1
+  # The build that made the directory is told to continue, not to start over.
+  launch_inner oldbuild20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
+  await_exit 120
+  [ "$LCODE" = 1 ] || return 1
+  grep -q "an upgrade did not finish" "$LOUT" || return 1
+  # The next upgrade moves the state on from where the first left it.
+  launch_inner again20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
+  await_exit 400
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] || return 1
+  grep -q "blockchain_g3 -> blockchain_g4 (state_transfers mode=move)" "$LOUT" || return 1
+  [ "$(cat "$D1/session/state/modules/blockchain_g4/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
+  [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] || return 1
+  launch_inner afterupg20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
+  ready 400 || return 1
+  devnet_keys "$D1" || return 1
+  stop_run && [ "$LCODE" = 0 ] && no_hosts
+}
+if c20; then
+  pass 20 "the next upgrade moved blockchain_g3 -> blockchain_g4 with the keystore and canary"
+else
+  fail 20 "$(tail -5 "$LOUT")"
 fi
 leftover
 
@@ -832,7 +890,7 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 19); do
+for i in $(seq 1 20); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"

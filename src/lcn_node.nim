@@ -1076,6 +1076,16 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
       writeAtomically(n.dir / JsonMarker, pretty(m) & "\n")
     return c
 
+  # The build that made the directory, run after another build's upgrade moved
+  # the state: its instances are retired, and setting them again would only fail
+  # the start and lose the entries `upgrade` continues from.
+  for t in heldConfig.state_transfers.get(@[]):
+    if dirExists(n.session / "state" / "modules" / t.to):
+      die(
+        "an upgrade did not finish, and it already moved the state of " & t.`from` & " to " &
+          t.to & ". Run `lcn-node" & n.dirArg & " upgrade` with the newer build."
+      )
+
   say("--- the configuration logosd holds differs from this build's; it is set again:")
   if recorded != heldHash:
     let name = "replaced-configuration-" & now().format("yyyyMMdd'-'HHmmss") & ".cbor"
@@ -1755,11 +1765,19 @@ proc cmdUpgrade(o: Opts) =
 
   let m = readMarker(n.dir)
   let saved = readSavedChoices(n.dir, m)
+  # Before anything is written: a busy port must not leave a half-set upgrade.
+  checkPorts(saved.port, saved.blendPort, saved.metricsPort, saved.network)
   let held = n.heldConfig(abortAt = 1)
   let heldDc = decode(LcnDaemonConfig, held.toOpenArrayByte(0, held.high)).valueOr:
     die("the session's daemon-config does not decode: " & error)
   let runtimeId = heldDc.runtime.runtime_instance_id
   let heldMods = heldDc.modules.get(@[])
+  # Only an upgrade writes `state_transfers`, and it removes them once every
+  # instance is ready. Entries still here belong to one that did not finish.
+  # They stay until this one does: dropping an unapplied entry starts its
+  # replacement with empty state, and an applied one changes nothing
+  # (HOST-CONFIG, "State transfer to a replacement instance").
+  let pending = heldDc.state_transfers.get(@[])
 
   # Discover authoritative active instance names from daemon-config.cbor.
   var curInstances = saved.instances
@@ -1794,8 +1812,15 @@ proc cmdUpgrade(o: Opts) =
   let candMods = candDc.modules.get(@[])
 
   var newInstances = curInstances
-  var transfers: seq[LcnAppStateTransfer] = @[]
+  var transfers = pending
   var upgradedNotes: seq[string] = @[]
+  for t in pending:
+    upgradedNotes.add(
+      "  " & t.`from` & " -> " & t.to & " (from an upgrade that did not finish)"
+    )
+
+  proc hasState(instance: string): bool =
+    dirExists(n.session / "state" / "modules" / instance)
 
   proc checkModule(modName, baseName: string, instField: var string) =
     let (hasOld, oldMod) = findModuleByName(heldMods, modName)
@@ -1803,6 +1828,23 @@ proc cmdUpgrade(o: Opts) =
     if not hasOld or not hasNew:
       return
     if factEntry(oldMod) != factEntry(newMod):
+      # The unfinished upgrade was another build's. If its transfer to this
+      # instance was not applied, the entry stands and the instance takes this
+      # build's facts. If it was, the state is the instance's, which is replaced
+      # in its turn; `state_transfers` allows no chain, so the entry goes.
+      for i in 0 ..< transfers.len:
+        if transfers[i].to == oldMod.instance:
+          let t = transfers[i]
+          if hasState(t.`from`) and not hasState(t.to):
+            return
+          if hasState(t.`from`) or not hasState(t.to):
+            die(
+              "an earlier upgrade did not finish, and it is not clear whether the state of " &
+                t.`from` & " or of " & t.to & " is the current one. Nothing was changed. " &
+                "`logosctl --session-dir " & n.session & " state list` shows both."
+            )
+          transfers.delete(i)
+          break
       let nextInst = nextGeneration(baseName, oldMod.instance)
       instField = nextInst
       transfers.add(
@@ -1866,6 +1908,19 @@ proc cmdUpgrade(o: Opts) =
     runtimeId = runtimeId,
     genesisPath = saved.genesis,
   )
+  # The configuration this replaces is kept, as `laterRun` keeps a hand-made one.
+  let keptName = "pre-upgrade-configuration-" & now().format("yyyyMMdd'-'HHmmss") & ".cbor"
+  let keptPath = n.dir / "logs" / keptName
+  try:
+    writeFile(keptPath, held)
+    setFilePermissions(keptPath, {fpUserRead, fpUserWrite})
+  except CatchableError as e:
+    die("cannot keep the current configuration in " & keptPath & ": " & e.msg)
+  say("  the configuration before this upgrade is kept in logs/" & keptName)
+  say(
+    "  the state is moved, not copied: the way back is a copy of " & n.session /
+      "state made while the node was stopped"
+  )
   let cfgPath = n.dir / "config" / "daemon-config.cbor"
   writeAtomically(cfgPath, toStr(upgradeCfg.bytes))
   say("--- applying upgrade daemon-config.cbor via logosctl daemon config set")
@@ -1875,7 +1930,6 @@ proc cmdUpgrade(o: Opts) =
   if setRes.code != 0:
     die("logosctl daemon config set: " & why(setRes))
 
-  checkPorts(upgradeCfg.port, upgradeCfg.blendPort, upgradeCfg.metricsPort, upgradeCfg.network)
   let t0 = getMonoTime()
   var lg = startLogosd(n)
   say(
