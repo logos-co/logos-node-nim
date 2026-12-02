@@ -895,6 +895,6 @@ for i in $(seq 1 20); do
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/19 passed (total $((SECONDS - T0))s)"
-[ $n = 19 ] || die "$((19 - n)) check(s) did not pass"
+echo "$n/20 passed (total $((SECONDS - T0))s)"
+[ $n = 20 ] || die "$((20 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"

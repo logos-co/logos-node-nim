@@ -52,7 +52,9 @@ const
 
   DevnetRlnRegistryId* =
     "logos:devnet:0000000000000000000000000000000000000000000000000000000000000001"
-  DevnetRlnIdentifier* = "logos-devnet-rln"
+  ## "logos-devnet-rln" in 32 bytes, hex: the RLN module takes no other form.
+  DevnetRlnIdentifier* =
+    "6c6f676f732d6465766e65742d726c6e00000000000000000000000000000000"
 
   TestnetRlnRegistryId* =
     "logos:testnet:fd322d32a46ddf57eece9db8d68e9b722262d1f770760fca63b8cb9e7775b971"
