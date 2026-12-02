@@ -38,6 +38,12 @@ On the first run in a fresh data directory (`~/.local/share/lcn-node` for `devne
 - **`devnet` (default):** Loopback-only (`127.0.0.1`) offline standalone node with ephemeral free ports for Blockchain swarm/blend, Delivery, Storage, and OpenMetrics (`http://127.0.0.1:<port>/{health,metrics}`).
 - **`testnet-0.4`:** Testnet v0.4 default protocol ports (`blockchain` `3000/udp`, `blend` `3400/udp`, `delivery` `9000/udp` + `30303/tcp+udp`, `storage` `8070`, `openmetrics` `127.0.0.1:9464`), optional `--genesis FILE` and `--metrics-port PORT`, persistent data directory `~/.local/share/lcn-node-testnet-0.4`.
 
+  It listens on every interface (`0.0.0.0`), OpenMetrics excepted. The blockchain node is configured with `nat: "traversal"`: it may ask your router to open its port (PCP, NAT-PMP or UPnP). Delivery and Storage never ask for a port mapping; behind a NAT, forward their ports yourself if other nodes should reach them.
+
+### Auth providers for `membership_alloc`
+
+The launcher's policy has no rule for an auth provider, so `membership_allocation_client_module`'s `request` refuses `auth_provider` with `auth_failed` under `lcn-node`. Give the payload with `auth_payload`, or use an auth type that needs none.
+
 ### Commands
 
 - `lcn-node [run]` — Configure if new, start all 7 modules, stay in the foreground (`--data-dir DIR`, `--network devnet|testnet-0.4`, `--startup-timeout SEC`, `--blockchain-port PORT`, `--blend-port PORT`, `--metrics-port PORT`, `--genesis FILE`).
