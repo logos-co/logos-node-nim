@@ -252,10 +252,14 @@ D9=$LC/d9
 # --- 1. First run -------------------------------------------------------------
 step "check 1: the first run in a fresh data directory"
 launch first "$D1"
-if ready 600 && all_ready "$D1"; then
-  pass 1 "ready, all 7 instances ready and delivery running ($(states "$D1"))"
-else
+# rln, lez_rln and membership_alloc are built with panic = "abort": a panic must
+# end a host process, never logosd. So each module has a process of its own.
+if ! ready 600 || ! all_ready "$D1"; then
   fail 1 "not ready: $(tail -10 "$LOUT")"
+elif n1=$(hosts | wc -w | tr -d ' ') && [ "$n1" != 7 ]; then
+  fail 1 "$n1 module host processes for 7 modules"
+else
+  pass 1 "ready, all 7 instances ready in 7 host processes and delivery running ($(states "$D1"))"
 fi
 
 # --- 2. lcn-node ctl across all 7 modules -------------------------------------
