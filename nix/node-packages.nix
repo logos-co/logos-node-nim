@@ -44,6 +44,7 @@ let
   openmetrics-module = logos-openmetrics.packages.${system}.openmetrics-module;
 
   blockchainDeployment = "${logos-blockchain}/logos_module/fixtures/standalone-deployment-flat.yaml";
+  blockchainPolicyClasses = "${logos-blockchain}/logos_module/policy-classes.json";
   blockchainStandaloneCfg = "${logos-blockchain}/nodes/node/standalone-node-config.yaml";
   storageFetchCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_storage_fetch.cddl";
   metricsSourceCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_metrics_source.cddl";
@@ -51,19 +52,26 @@ let
   nimProgram =
     {
       pname,
+      dir ? "src",
       main,
       output,
       nativeBuildInputs ? [ ],
       installPhase,
+      passthru ? { },
     }:
     nimDerivation {
-      inherit pname nativeBuildInputs installPhase;
+      inherit
+        pname
+        nativeBuildInputs
+        installPhase
+        passthru
+        ;
       version = "0.4.1";
       src = lib.fileset.toSource {
         root = ./..;
         fileset = lib.fileset.unions [
           ../src/nodelib.nim
-          ../src/${main}.nim
+          ../${dir}/${main}.nim
         ];
       };
       buildPhase = ''
@@ -72,7 +80,7 @@ let
         mkdir -p build
         nim c --hints:off --mm:orc -d:release --noNimblePath $paths \
           --path:${logosd-nim} \
-          --nimcache:$TMPDIR/nimcache -o:build/${output} src/${main}.nim
+          --nimcache:$TMPDIR/nimcache -o:build/${output} ${dir}/${main}.nim
         runHook postBuild
       '';
       meta.mainProgram = output;
@@ -117,11 +125,23 @@ let
     '';
   };
 
+  # tests/policy_check.nim: run by the flake check `policy`, not part of lcn-node.
+  policy-check = nimProgram {
+    pname = "lcn-node-policy-check";
+    dir = "tests";
+    main = "policy_check";
+    output = "policy-check";
+    installPhase = ''
+      install -Dm755 build/policy-check $out/bin/policy-check
+    '';
+  };
+
   lcn-node = nimProgram {
     pname = "lcn-node";
     main = "lcn_node";
     output = "lcn-node";
     nativeBuildInputs = [ pkgs.makeWrapper ];
+    passthru = { inherit policy-check; };
     installPhase = ''
       install -Dm755 build/lcn-node $out/libexec/lcn-node
       makeWrapper $out/libexec/lcn-node $out/bin/lcn-node \
@@ -137,6 +157,7 @@ let
         --set LCN_NODE_BLOCKCHAIN_MODULE ${blockchain-module} \
         --set LCN_NODE_OPENMETRICS_MODULE ${openmetrics-module} \
         --set LCN_NODE_BLOCKCHAIN_DEPLOYMENT ${blockchainDeployment} \
+        --set LCN_NODE_BLOCKCHAIN_POLICY_CLASSES ${blockchainPolicyClasses} \
         --set LCN_NODE_BLOCKCHAIN_STANDALONE_CFG ${blockchainStandaloneCfg} \
         --set LCN_NODE_STORAGE_FETCH_CDDL ${storageFetchCddl} \
         --set LCN_NODE_METRICS_SOURCE_CDDL ${metricsSourceCddl}

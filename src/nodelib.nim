@@ -8,13 +8,13 @@
 ##   3. `rln`              (`rln_module`)                           route -> `lez_rln`
 ##   4. `membership_alloc` (`membership_allocation_client_module`)  sponsored RLN membership allocation client
 ##   5. `delivery`         (`delivery_module`)                      route -> `rln`, implements `lcn.metrics_source`
-##   6. `blockchain`       (`blockchain_module`)                    v2 + extends v1 + implements `lcn.metrics_source`
+##   6. `blockchain`       (`blockchain_module`)                    v3 + extends v2 and v1 + implements `lcn.metrics_source`
 ##   7. `openmetrics`      (`openmetrics_module`)                   127.0.0.1 HTTP /health & /metrics, least-privilege `lcn.metrics_source` -> {blockchain, storage, delivery}
 ##
 ## Every library BLAKE3-256 digest, contract root, and configuration declaration is
 ## computed from the packaged Nix artifacts at runtime; nothing is hard-coded.
 
-import std/[nativesockets, net, os, posix, strutils]
+import std/[algorithm, json, nativesockets, net, os, posix, sequtils, strutils]
 import results
 import bearssl/hash
 import logos_sdk_common/cbor
@@ -42,6 +42,11 @@ const
   OpenmetricsModule* = "openmetrics_module"
   OpenmetricsInstance* = "openmetrics"
   CliInstance* = "lcn_call"
+
+  PolicyClassesFormat = "logos-core-nim.policy-classes.v1"
+  ## [G476] The classes of `blockchain_module` the operator's CLI instance holds.
+  OperatorClasses* =
+    ["chain-read", "keys", "node-status", "pow-mining", "spend", "wallet-read"]
 
   LoopbackHost* = "127.0.0.1"
   WildcardHost* = "0.0.0.0"
@@ -198,6 +203,24 @@ proc rootOf*(path: string, interfaces: openArray[string] = []): seq[byte] =
 proc commitment*(root: seq[byte]): SchemaCommitment =
   SchemaCommitment(schema_root: root)
 
+type ClassedContract* = object
+  ## One contract version of `policy-classes.json`, with the declaration roots of
+  ## the operator classes' methods and events under it.
+  version*: string
+  root*: seq[byte]
+  methods*, events*: seq[LcnApDecl]
+
+proc classedRoot(contracts: openArray[ClassedContract], version: string): seq[byte] =
+  for c in contracts:
+    if c.version == version:
+      return c.root
+
+proc sortedRoots(roots: openArray[seq[byte]]): seq[seq[byte]] =
+  roots.sorted(
+    proc(a, b: seq[byte]): int =
+      cmpBytes(a, b)
+  )
+
 proc mapField(v: CborValue, key: string): CborValue =
   if v.isNil or v.kind != ckMap:
     return nil
@@ -208,13 +231,14 @@ proc mapField(v: CborValue, key: string): CborValue =
 
 proc blockchainRoots*(
     shareDir: string, metricsSourceCddl: string
-): (seq[byte], seq[byte]) =
-  ## Returns `(v2PrimaryRoot, v1ExtendedRoot)` for `blockchain_module`, verifying
-  ## that `blockchain_module.cddl` agrees with `blockchain_module.lcnbd`.
+): (seq[byte], seq[seq[byte]]) =
+  ## Returns `(primaryRoot, extendedRoots)` for `blockchain_module`, the extended
+  ## roots sorted by bytes, verifying that `blockchain_module.cddl` agrees with
+  ## `blockchain_module.lcnbd`.
   let cddlPath = shareDir / "blockchain_module.cddl"
   let descPath = shareDir / "blockchain_module.lcnbd"
   let metricsDoc = readFile(metricsSourceCddl)
-  let v2FromCddl = rootOf(cddlPath, [metricsDoc])
+  let fromCddl = rootOf(cddlPath, [metricsDoc])
   let raw = readBytes(descPath)
   let desc = decodeCbor(raw).valueOr:
     die(descPath & ": invalid CBOR: " & $error)
@@ -222,25 +246,102 @@ proc blockchainRoots*(
   if docs.isNil or docs.kind != ckArray:
     die(descPath & ": missing documents array")
   var
-    v2FromDesc: seq[byte]
-    v1FromDesc: seq[byte]
+    primary: seq[byte]
+    extended: seq[seq[byte]]
   for doc in docs.items:
     let place = mapField(doc, "place")
     let root = mapField(doc, "root")
     if place.isNil or place.kind != ckText or root.isNil or root.kind != ckBytes or
         root.bytes.len != 32:
       continue
-    if place.text == "primary" and v2FromDesc.len == 0:
-      v2FromDesc = root.bytes
-    elif place.text == "extends" and v1FromDesc.len == 0:
-      v1FromDesc = root.bytes
-  if v2FromDesc.len != 32:
+    if place.text == "primary" and primary.len == 0:
+      primary = root.bytes
+    elif place.text == "extends":
+      extended.add root.bytes
+  if primary.len != 32:
     die(descPath & ": missing primary document root")
-  if v2FromDesc != v2FromCddl:
+  if primary != fromCddl:
     die(descPath & ": primary root does not match " & cddlPath)
-  if v1FromDesc.len != 32:
-    die(descPath & ": missing extended v1 contract root")
-  (v2FromCddl, v1FromDesc)
+  if extended.len == 0:
+    die(descPath & ": missing extended contract roots")
+  (primary, sortedRoots(extended))
+
+proc closedObject(
+    where: string,
+    n: JsonNode,
+    required: openArray[string],
+    optional: openArray[string] = [],
+) =
+  if n.isNil or n.kind != JObject:
+    die(where & ": not an object")
+  for k in required:
+    if not n.hasKey(k):
+      die(where & ": missing \"" & k & "\"")
+  for k, _ in n.pairs:
+    if k notin required and k notin optional:
+      die(where & ": unknown member \"" & k & "\"")
+
+proc blockchainClasses*(classesPath, metricsSourceCddl: string): seq[ClassedContract] =
+  ## [G476] Reads `blockchain_module`'s `policy-classes.json` (format 1): each
+  ## contract version, its root, and the declaration roots of the methods and
+  ## events of `OperatorClasses` under it, each name resolved in that contract's
+  ## own schema. A class outside `OperatorClasses` is granted to nobody, and an
+  ## operator class the file does not have is an error [IMPL].
+  if not fileExists(classesPath):
+    die(classesPath & " does not exist")
+  let doc =
+    try:
+      parseJson(readFile(classesPath))
+    except CatchableError as e:
+      die(classesPath & ": " & e.msg)
+  closedObject(classesPath, doc, ["format", "module", "contracts", "classes"])
+  if doc["format"].getStr != PolicyClassesFormat:
+    die(classesPath & ": the format is not " & PolicyClassesFormat)
+  if doc["module"].getStr != BlockchainModule:
+    die(classesPath & ": the module is not " & BlockchainModule)
+  if doc["contracts"].kind != JObject or doc["classes"].kind != JArray:
+    die(classesPath & ": \"contracts\" or \"classes\" has the wrong type")
+  for e in doc["classes"].items:
+    closedObject(classesPath, e, ["class", "contract", "methods", "events"], ["remote"])
+    if e.hasKey("remote") and e["remote"].getStr != "never":
+      die(classesPath & ": \"remote\" is not \"never\"")
+    if not doc["contracts"].hasKey(e["contract"].getStr):
+      die(classesPath & ": a class names a contract the file does not have")
+    if e["methods"].kind != JArray or e["events"].kind != JArray:
+      die(classesPath & ": a class's \"methods\" or \"events\" is not an array")
+  var found: seq[string]
+  for version, file in doc["contracts"].pairs:
+    let path = parentDir(classesPath) / file.getStr
+    if not fileExists(path):
+      die(path & " does not exist")
+    let text = readFile(path)
+    let interfaces =
+      if "_implements" in text:
+        @[readFile(metricsSourceCddl)]
+      else:
+        @[]
+    let accepted = acceptContractSet(text, interfaces).valueOr:
+      die(path & ": " & error)
+    let model = accepted.primary.model
+    var c = ClassedContract(version: version, root: @(accepted.primary.root))
+    for e in doc["classes"].items:
+      let class = e["class"].getStr
+      if e["contract"].getStr != version or class notin OperatorClasses:
+        continue
+      found.add class
+      for (member, into) in [("methods", addr c.methods), ("events", addr c.events)]:
+        for n in e[member].items:
+          let decl = model.find(n.getStr).valueOr:
+            die(classesPath & ": " & path & " does not declare " & n.getStr)
+          into[].add LcnApDecl(
+            kind: LcnApDeclKind.Bstr, arm_Bstr: @(declarationRoot(model, decl))
+          )
+    sortSet(c.methods)
+    sortSet(c.events)
+    result.add c
+  for class in OperatorClasses:
+    if class notin found:
+      die(classesPath & ": no class \"" & class & "\"")
 
 proc blockchainSchemaCommitment*(
     configCddlPath: string
@@ -541,6 +642,7 @@ proc providerScopeInstances*(
     root: seq[byte],
     kinds: openArray[LcnApActionKind],
     providerInstances: openArray[string],
+    access = Opt.none(LcnApAccess),
 ): LcnApScope =
   var actions: seq[LcnApAction]
   for k in kinds:
@@ -562,6 +664,7 @@ proc providerScopeInstances*(
       ),
       actions: actions,
       providers: providers,
+      access: access,
     ),
   )
 
@@ -572,6 +675,28 @@ proc providerScope*(
     providerScopeInstances(root, kinds, [providerInstance])
   else:
     providerScopeInstances(root, kinds, [])
+
+proc classScopes*(c: ClassedContract, instance: string): seq[LcnApScope] =
+  ## [G476] What a subject that holds the classes in `c` is granted on `instance`:
+  ## `discover` with no access, one call scope with the classes' methods, and one
+  ## subscription scope with their events. One access list per scope: a route that
+  ## leaves a list out asks for all of it, which a scope limiting it does not cover.
+  type A = LcnApActionKind
+  result.add providerScope(c.root, [A.Discover])
+  if c.methods.len > 0:
+    result.add providerScopeInstances(
+      c.root,
+      [A.Call, A.Establish_route, A.Renew_route],
+      [instance],
+      Opt.some(LcnApAccess(methods: Opt.some(c.methods))),
+    )
+  if c.events.len > 0:
+    result.add providerScopeInstances(
+      c.root,
+      [A.Establish_route, A.Renew_route, A.Subscribe_event],
+      [instance],
+      Opt.some(LcnApAccess(subscribe_events: Opt.some(c.events))),
+    )
 
 proc rcScope*(methods: openArray[string]): LcnApScope =
   var decls: seq[LcnApDecl]
@@ -614,6 +739,7 @@ type
     blockchainPackage*: string
     openmetricsPackage*: string
     blockchainDeployment*: string
+    blockchainPolicyClasses*: string
     storageFetchCddl*: string
     metricsSourceCddl*: string
 
@@ -622,7 +748,8 @@ type
     # Contract roots
     storagePrimary*, storageFetch*, metricsSource*: seq[byte]
     lezRlnPrimary*, rlnPrimary*, membershipAllocPrimary*: seq[byte]
-    deliveryPrimary*, blockchainV2*, blockchainV1*, openmetricsPrimary*: seq[byte]
+    deliveryPrimary*, openmetricsPrimary*: seq[byte]
+    blockchainV3*, blockchainV2*, blockchainV1*: seq[byte]
     # Library hashes (BLAKE3-256)
     storageHash*, lezRlnHash*, rlnHash*, membershipAllocHash*: seq[byte]
     deliveryHash*, blockchainHash*, openmetricsHash*: seq[byte]
@@ -710,10 +837,15 @@ proc nodeConfig*(
     deliveryLib = libPath(paths.deliveryPackage, "logos_delivery_module")
     deliveryArt = artifact(DeliveryModule, deliveryLib)
 
-  # Blockchain (v2 + extends v1 + implements lcn.metrics_source)
+  # Blockchain (v3 + extends v2 and v1 + implements lcn.metrics_source)
   let
     bcShare = paths.blockchainPackage / "share" / "logos-blockchain-module"
-    (bcV2, bcV1) = blockchainRoots(bcShare, paths.metricsSourceCddl)
+    (bcPrimary, bcExtended) = blockchainRoots(bcShare, paths.metricsSourceCddl)
+    bcClasses =
+      blockchainClasses(paths.blockchainPolicyClasses, paths.metricsSourceCddl)
+    bcV3 = classedRoot(bcClasses, "v3")
+    bcV2 = classedRoot(bcClasses, "v2")
+    bcV1 = classedRoot(bcClasses, "v1")
     bcDecl = blockchainDeclaration(bcShare / "blockchain_config.cddl")
     effectiveDeployment =
       if genesisPath.len > 0:
@@ -726,6 +858,12 @@ proc nodeConfig*(
       blockchainConfigCbor(effectiveDeployment, port, blendPort, network = network)
     bcLib = libPath(paths.blockchainPackage, "logos_blockchain_module")
     bcArt = artifact(BlockchainModule, bcLib)
+
+  if bcClasses.len != 3 or bcPrimary != bcV3 or bcExtended != sortedRoots([bcV2, bcV1]):
+    die(
+      paths.blockchainPolicyClasses & ": its contracts are not those of " & bcShare &
+        " (v3, extending v2 and v1)"
+    )
 
   # OpenMetrics (consumes lcn.metrics_source, serves 127.0.0.1 HTTP /health & /metrics)
   let
@@ -797,8 +935,8 @@ proc nodeConfig*(
       instance: instances.blockchain,
       module: BlockchainModule,
       implementation: hosted(bcArt),
-      primary_contract: Opt.some(commitment(bcV2)),
-      extends: Opt.some(@[commitment(bcV1)]),
+      primary_contract: Opt.some(commitment(bcPrimary)),
+      extends: Opt.some(bcExtended.mapIt(commitment(it))),
       implements: Opt.some(@[commitment(metricsSource)]),
       configuration: Opt.some(bcDecl),
       provisioned_configuration: Opt.some(bcValue),
@@ -847,6 +985,9 @@ proc nodeConfig*(
   # Policy (capability-authority, recovery: true).
   type A = LcnApActionKind
   let rcRouteMethods = ["close_route", "establish_route", "renew_route"]
+  var operatorBlockchain: seq[LcnApScope]
+  for c in bcClasses:
+    operatorBlockchain.add classScopes(c, instances.blockchain)
   var rules = @[
     # rln -> runtime-control + lez_rln
     allowRule(
@@ -886,10 +1027,13 @@ proc nodeConfig*(
         ),
       ],
     ),
-    # lcn_call -> all 7 modules (+ discover on lcn.storage_fetch, lcn.metrics_source, and blockchain v1)
+    # lcn_call, the operator's local CLI instance -> all 7 modules (+ discover on
+    # lcn.storage_fetch and lcn.metrics_source). On blockchain it holds every class of
+    # the module's policy-classes.json, under v3, v2 and v1. No other subject holds one:
+    # `spend`, `keys` and `pow-mining` go to no remote caller (`remote: never`, G476).
     allowRule(
       CliInstance,
-      [
+      @[
         providerScope(storagePrimary, [A.Discover]),
         providerScope(
           storagePrimary,
@@ -920,29 +1064,17 @@ proc nodeConfig*(
           [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
           instances.delivery,
         ),
-        providerScope(bcV2, [A.Discover]),
-        providerScope(
-          bcV2,
-          [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          instances.blockchain,
-        ),
-        providerScope(bcV1, [A.Discover]),
-        providerScope(
-          bcV1,
-          [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
-          instances.blockchain,
-        ),
         providerScope(omPrimary, [A.Discover]),
         providerScope(
           omPrimary, [A.Call, A.Establish_route, A.Renew_route], instances.openmetrics
         ),
-      ],
+      ] & operatorBlockchain,
     ),
     # publish-event for modules that emit events
     allowRule(instances.storage, [providerScope(storagePrimary, [A.Publish_event])]),
     allowRule(instances.rln, [providerScope(rlnPrimary, [A.Publish_event])]),
     allowRule(instances.delivery, [providerScope(deliveryPrimary, [A.Publish_event])]),
-    allowRule(instances.blockchain, [providerScope(bcV2, [A.Publish_event])]),
+    allowRule(instances.blockchain, [providerScope(bcPrimary, [A.Publish_event])]),
   ]
   sortSet(rules)
   dc.policy.arm_Capability_authority.rules = rules
@@ -1013,6 +1145,7 @@ proc nodeConfig*(
     rlnPrimary: rlnPrimary,
     membershipAllocPrimary: macPrimary,
     deliveryPrimary: deliveryPrimary,
+    blockchainV3: bcV3,
     blockchainV2: bcV2,
     blockchainV1: bcV1,
     openmetricsPrimary: omPrimary,

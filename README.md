@@ -11,7 +11,7 @@ One-command 7-module Logos Core Testnet v0.4 / devnet node launcher, package pro
 | `rln` | `rln_module` | RLN membership & prover/verifier (`rln` -> `lez_rln` route) |
 | `membership_alloc` | `membership_allocation_client_module` | Sponsored RLN membership allocation client over libp2p |
 | `delivery` | `delivery_module` | Logos Delivery / Waku messaging & kernel relay (`delivery` -> `rln`, implements `lcn.metrics_source`) |
-| `blockchain` | `blockchain_module` | Logos Blockchain node (v2 + extends v1 + implements `lcn.metrics_source`, PoW mining RPCs) |
+| `blockchain` | `blockchain_module` | Logos Blockchain node (v3 + extends v2 and v1 + implements `lcn.metrics_source`) |
 | `openmetrics` | `openmetrics_module` | Loopback-only (`127.0.0.1`) OpenMetrics `/health` & `/metrics` exporter (least-privilege `lcn.metrics_source` -> `{blockchain, storage, delivery}`) |
 
 ## Quick Start
@@ -43,6 +43,12 @@ On the first run in a fresh data directory (`~/.local/share/lcn-node` for `devne
 ### Auth providers for `membership_alloc`
 
 The launcher's policy has no rule for an auth provider, so `membership_allocation_client_module`'s `request` refuses `auth_provider` with `auth_failed` under `lcn-node`. Give the payload with `auth_payload`, or use an auth type that needs none.
+
+### Who may call `blockchain` and `storage`
+
+Only the operator's local CLI instance, `lcn_call` (`lcn-node ctl call`), reaches the two modules' own contracts. `openmetrics` reads both through `lcn.metrics_source`, and no rule names a consumer of another Runtime.
+
+On `blockchain` the CLI holds every policy class of the module's `policy-classes.json`, under contracts v3, v2 and v1: `chain-read`, `node-status`, `wallet-read`, `spend`, `keys` and `pow-mining` (`pow_start_mining`, `pow_stop_mining`; v3 only). `spend`, `keys` and `pow-mining` are for local subjects only (`"remote": "never"`). On `storage` it holds the whole contract, the administrative `name_publish` and `name_stop_publishing` among it. The flake check `policy` evaluates the launcher's rules for each of them.
 
 ### Commands
 
@@ -145,6 +151,9 @@ nix build .#checks.x86_64-linux.e2e --no-update-lock-file
 
 # Packaged node E2E check (pack-all, lcn-pkg catalog-from, loopback Storage seeder, PM, live update, release check)
 nix build .#checks.x86_64-linux.e2e-packaged --no-update-lock-file
+
+# The launcher's policy: who may call the operator-only methods of blockchain and storage
+nix build .#checks.x86_64-linux.policy --no-update-lock-file
 
 # 20-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file

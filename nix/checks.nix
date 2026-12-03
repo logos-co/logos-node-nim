@@ -81,6 +81,22 @@ in
         bash "${../tests/launcher_check.sh}" 2>&1 | tee "$out"
       '';
 
+  # The launcher's policy, built with the wrapper's own environment.
+  policy =
+    pkgs.runCommand "lcn-node-policy"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.gnugrep
+        ];
+      }
+      ''
+        set -euo pipefail
+        eval "$(grep '^export LCN_NODE_' "${lcn-node}/bin/lcn-node")"
+        "${lcn-node.policy-check}/bin/policy-check" 2>&1 | tee "$out"
+      '';
+
   e2e-packaged =
     pkgs.runCommand "lcn-node-e2e-packaged"
       {
