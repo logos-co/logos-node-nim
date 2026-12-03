@@ -47,7 +47,6 @@ let
     blockchainPackage: env("LCN_NODE_BLOCKCHAIN_MODULE"),
     openmetricsPackage: env("LCN_NODE_OPENMETRICS_MODULE"),
     blockchainDeployment: env("LCN_NODE_BLOCKCHAIN_DEPLOYMENT"),
-    blockchainPolicyClasses: env("LCN_NODE_BLOCKCHAIN_POLICY_CLASSES"),
     storageFetchCddl: env("LCN_NODE_STORAGE_FETCH_CDDL"),
     metricsSourceCddl: env("LCN_NODE_METRICS_SOURCE_CDDL"),
   )
@@ -143,8 +142,8 @@ let metricsDoc = readFile(paths.metricsSourceCddl)
 var never: seq[string]
 block:
   let
-    dir = parentDir(paths.blockchainPolicyClasses)
-    doc = parseFile(paths.blockchainPolicyClasses)
+    dir = paths.blockchainPackage / "share" / "logos-blockchain-module"
+    doc = parseFile(dir / "policy-classes.json")
   for e in doc["classes"].items:
     if not e.hasKey("remote"):
       continue

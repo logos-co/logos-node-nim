@@ -475,7 +475,6 @@ proc buildFromEnv(): Build =
       blockchainPackage: envPath("LCN_NODE_BLOCKCHAIN_MODULE", dir = true),
       openmetricsPackage: envPath("LCN_NODE_OPENMETRICS_MODULE", dir = true),
       blockchainDeployment: envPath("LCN_NODE_BLOCKCHAIN_DEPLOYMENT"),
-      blockchainPolicyClasses: envPath("LCN_NODE_BLOCKCHAIN_POLICY_CLASSES"),
       storageFetchCddl: envPath("LCN_NODE_STORAGE_FETCH_CDDL"),
       metricsSourceCddl: envPath("LCN_NODE_METRICS_SOURCE_CDDL"),
     ),

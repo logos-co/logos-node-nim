@@ -44,7 +44,6 @@ let
   openmetrics-module = logos-openmetrics.packages.${system}.openmetrics-module;
 
   blockchainDeployment = "${logos-blockchain}/logos_module/fixtures/standalone-deployment-flat.yaml";
-  blockchainPolicyClasses = "${logos-blockchain}/logos_module/policy-classes.json";
   blockchainStandaloneCfg = "${logos-blockchain}/nodes/node/standalone-node-config.yaml";
   storageFetchCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_storage_fetch.cddl";
   metricsSourceCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_metrics_source.cddl";
@@ -157,7 +156,6 @@ let
         --set LCN_NODE_BLOCKCHAIN_MODULE ${blockchain-module} \
         --set LCN_NODE_OPENMETRICS_MODULE ${openmetrics-module} \
         --set LCN_NODE_BLOCKCHAIN_DEPLOYMENT ${blockchainDeployment} \
-        --set LCN_NODE_BLOCKCHAIN_POLICY_CLASSES ${blockchainPolicyClasses} \
         --set LCN_NODE_BLOCKCHAIN_STANDALONE_CFG ${blockchainStandaloneCfg} \
         --set LCN_NODE_STORAGE_FETCH_CDDL ${storageFetchCddl} \
         --set LCN_NODE_METRICS_SOURCE_CDDL ${metricsSourceCddl}

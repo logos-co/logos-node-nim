@@ -739,7 +739,6 @@ type
     blockchainPackage*: string
     openmetricsPackage*: string
     blockchainDeployment*: string
-    blockchainPolicyClasses*: string
     storageFetchCddl*: string
     metricsSourceCddl*: string
 
@@ -841,8 +840,9 @@ proc nodeConfig*(
   let
     bcShare = paths.blockchainPackage / "share" / "logos-blockchain-module"
     (bcPrimary, bcExtended) = blockchainRoots(bcShare, paths.metricsSourceCddl)
-    bcClasses =
-      blockchainClasses(paths.blockchainPolicyClasses, paths.metricsSourceCddl)
+    # The rules are read from the package the node runs, like the record.
+    bcClassesPath = bcShare / "policy-classes.json"
+    bcClasses = blockchainClasses(bcClassesPath, paths.metricsSourceCddl)
     bcV3 = classedRoot(bcClasses, "v3")
     bcV2 = classedRoot(bcClasses, "v2")
     bcV1 = classedRoot(bcClasses, "v1")
@@ -861,7 +861,7 @@ proc nodeConfig*(
 
   if bcClasses.len != 3 or bcPrimary != bcV3 or bcExtended != sortedRoots([bcV2, bcV1]):
     die(
-      paths.blockchainPolicyClasses & ": its contracts are not those of " & bcShare &
+      bcClassesPath & ": its contracts are not those of blockchain_module.lcnbd" &
         " (v3, extending v2 and v1)"
     )
 
