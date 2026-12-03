@@ -267,8 +267,8 @@ else
 fi
 
 # A transfer between two of the devnet's addresses, from the one with the least
-# funds above the fees (the stake key has the most). Check 19 looks for its record
-# after the upgrade.
+# funds above 1e9 (from the key with 1e9 it is `spend-refused`; the stake key has
+# the most). Check 19 looks for its record after the upgrade.
 SPEND_ID=00112233445566778899aabbccddeeff
 spend() {
   local a b from to r
@@ -276,7 +276,7 @@ spend() {
     b=$(lj "$D1" call blockchain_module balance "address=$a" | jq -r '.result.balance // 0')
     echo "$b $a"
   done | sort -n >"$LC/balances"
-  from=$(awk '$1 > 1000000 {print $2; exit}' "$LC/balances")
+  from=$(awk '$1 > 1000000000 {print $2; exit}' "$LC/balances")
   to=$(awk -v f="$from" '$2 != f {print $2; exit}' "$LC/balances")
   [ -n "$from" ] && [ -n "$to" ] || { cat "$LC/balances"; return 1; }
   r=$(lj "$D1" call blockchain_module transfer_funds --request "{\"request_id\": \"$SPEND_ID\",
@@ -821,16 +821,15 @@ else
 fi
 
 # --- 19. State-preserving upgrade (state_transfers) ---------------------------
-step "check 19: lcn-node upgrade with another library and another configuration schema"
+step "check 19: lcn-node upgrade with another library and another configuration declaration"
 c19() {
   local k19
   k19=$(ksum "$D1") && [ -n "$k19" ] || return 1
   [ -s "$D1/session/state/modules/blockchain/spends.cbor" ] || { echo "  no spends.cbor"; return 1; }
-  # Another schema commitment is another configuration binding, which only a new
-  # instance can have (CONFIGURATION l.145, l.255).
-  local schema=$LC/bc-changed/share/logos-blockchain-module/blockchain_config.cddl
-  perl -pi -e 's/^(  \? open_metrics: bool,)$/$1\n  ? upgrade_check: bool,/' "$schema"
-  [ "$(grep -c "^  ? upgrade_check: bool,$" "$schema")" = 1 ] || return 1
+  # The configuration binding holds the schema's text, so another comment is another
+  # binding, which only a new instance can have (CONFIGURATION l.145, l.255). Another
+  # commitment needs a library built for it: the module refuses a value of any other.
+  echo '; upgrade check' >>"$LC/bc-changed/share/logos-blockchain-module/blockchain_config.cddl"
   printf 'lc-upgrade-canary' >"$D1/session/state/modules/blockchain/upgrade_canary.txt"
   # A taken port stops the upgrade before it writes anything. (It used to stop
   # it after the new instances were set, and the next upgrade dropped the move.)
