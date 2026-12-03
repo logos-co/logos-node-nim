@@ -72,7 +72,7 @@ On `blockchain` the CLI holds every policy class of the module's `policy-classes
 
 Pressing **Ctrl+C** (or sending `SIGTERM` / `SIGHUP`) runs `logosctl daemon stop --wait`. Because `daemon-config.cbor` configures W3-S `orchestration.preparations` for `storage` (`stop` / undo `start`), `delivery` (`stop` / undo `start`), and `openmetrics` (`stop` / undo `start`) with `prepare_grace_ms: 20000`, `logosd`'s orchestrator cleanly prepares all three modules before shutdown without any manual CLI stop step. All seven instance intents remain `requested`, so the next start automatically resumes them with their persisted state.
 
-A second `SIGINT`/`SIGTERM` sends `SIGTERM` directly to `logosd`; a third sends `SIGKILL`. `SIGHUP` starts the clean stop and never escalates.
+A second `SIGINT`/`SIGTERM` sends `SIGTERM` directly to `logosd`; a third sends `SIGKILL`. `SIGHUP` starts the clean stop and never escalates. If a `SIGHUP` ends `daemon stop` itself, the launcher runs it once more.
 
 ### Upgrading Without Reset (`lcn-node upgrade`)
 

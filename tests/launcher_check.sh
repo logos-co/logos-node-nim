@@ -632,6 +632,43 @@ read([b"Module Host left"], 200)
 read([b"\x00never"], 10)
 PY
 
+# The SIGHUP that reaches `daemon stop` before its setpgid cannot be timed, so a
+# logosctl stand-in ends itself with it: the first stop, then the first two.
+cat >"$LC/logosctl-hup" <<SH
+#!$BASH
+case " \$* " in
+*" daemon stop "*)
+  echo >>"$LC/hup-stops"
+  [ "\$(wc -l <"$LC/hup-stops")" -le "\$(cat "$LC/hup-times")" ] && kill -HUP \$\$
+  ;;
+esac
+exec "$P_LOGOSCTL" "\$@"
+SH
+chmod +x "$LC/logosctl-hup"
+for times in 1 2; do
+  echo "$times" >"$LC/hup-times"
+  rm -f "$LC/hup-stops"
+  launch_inner "hupstop$times" "$D1" "LCN_NODE_LOGOSCTL=$LC/logosctl-hup"
+  if ready; then
+    lpid=$(logosd_pid "$D1")
+    kill -HUP "$LPID"
+    await_exit 180
+    again=$(grep -c "SIGHUP ended daemon stop: running it once more" "$LOUT")
+    stops=$(wc -l <"$LC/hup-stops" | tr -d ' ')
+    if grep -q "SIGTERM to logosd" "$LOUT"; then term=1; else term=0; fi
+    if [ "$LCODE" = 0 ] && [ "$again" = 1 ] && [ "$stops" = 2 ] && [ $term = $((times - 1)) ] &&
+      ! alive "$lpid" && no_hosts; then
+      echo "  daemon stop ended by SIGHUP $times times: run $stops times, SIGTERM to logosd: $term, exit 0"
+    else
+      ok11=0
+      echo "  daemon stop ended by SIGHUP $times times: $again repeats, $stops stops, SIGTERM $term, exit $LCODE: $(tail -8 "$LOUT")"
+    fi
+  else
+    ok11=0
+  fi
+  leftover
+done
+
 newout closedterminal
 tshell=$(command -v bash || echo /bin/sh)
 echo "  [run] lcn-node --data-dir $D1 on PTY ($tshell), then SIGHUP to shell"
@@ -661,7 +698,7 @@ else
 fi
 leftover
 if [ $ok11 = 1 ]; then
-  pass 11 "SIGTERM, SIGHUP, and closed terminal PTY: same clean stop as check 3"
+  pass 11 "SIGTERM, SIGHUP, and closed terminal PTY: same clean stop as check 3; a daemon stop that SIGHUP ended runs once more"
 else
   fail 11 "see above"
 fi

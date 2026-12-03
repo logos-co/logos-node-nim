@@ -246,6 +246,7 @@ type
 
   Outcome = object
     code: int
+    signal: cint ## the signal that ended it, else 0
     output, errors: string
     aborted: bool
     timedOut: bool
@@ -389,6 +390,8 @@ proc await(s: Spawned, timeoutMs: int, abortAt = 0): Outcome =
   result.output = bufs[0]
   result.errors = bufs[1]
   result.code = exitCodeOf(status)
+  if WIFSIGNALED(status):
+    result.signal = WTERMSIG(status)
 
 proc why(o: Outcome): string =
   if o.timedOut:
@@ -1286,12 +1289,24 @@ proc stopNode(n: Node, lg: var Logosd, base: int): bool =
   )
   s.escalate(lg, n)
   if not lg.checkEnded(n) and s.level < 2:
-    say("--- daemon stop --wait")
-    let t = getMonoTime()
-    let o = n.ctl(
-      ["daemon", "stop", "--wait"], (DaemonStopMs - 1000) div 2, abortAt = base + 1,
-      limitMs = DaemonStopMs,
-    )
+    var
+      t: MonoTime
+      o: Outcome
+    for attempt in 1 .. 2:
+      say("--- daemon stop --wait")
+      t = getMonoTime()
+      o = n.ctl(
+        ["daemon", "stop", "--wait"], (DaemonStopMs - 1000) div 2, abortAt = base + 1,
+        limitMs = DaemonStopMs,
+      )
+      # A closed terminal hangs up the launcher's process group more than once, and
+      # a new child is in that group until its setpgid. posix_spawn keeps signals
+      # blocked in it until the mask is set, after SIGDEF has made SIGHUP default
+      # and after the setpgid, so a SIGHUP that came to the group in between ends it
+      # then, before logosctl has run. That stop was never sent: it runs once more.
+      if o.signal != SIGHUP or o.aborted or o.timedOut or attempt == 2:
+        break
+      say("SIGHUP ended daemon stop: running it once more")
     let w = why(o)
     if o.code == 0:
       s.accepted = true
