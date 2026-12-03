@@ -216,7 +216,7 @@ all_ready() {
 }
 
 ksum() {
-  local f="$1/session/state/modules/blockchain/keystore.yaml"
+  local f="$1/session/state/modules/${2:-blockchain}/keystore.yaml"
   [ -f "$f" ] && sha256_file "$f"
 }
 
@@ -265,6 +265,35 @@ elif n1=$(hosts | wc -w | tr -d ' ') && [ "$n1" != 8 ]; then
 else
   pass 1 "ready, all 7 instances ready in 8 host processes (lcn_call's with them) and delivery running ($(states "$D1"))"
 fi
+
+# A transfer between two of the devnet's addresses, from the one with the least
+# funds above the fees (the stake key has the most). Check 19 looks for its record
+# after the upgrade.
+SPEND_ID=00112233445566778899aabbccddeeff
+spend() {
+  local a b from to r
+  for a in $(lj "$D1" call blockchain_module known_addresses | jq -r '.result.addresses[]'); do
+    b=$(lj "$D1" call blockchain_module balance "address=$a" | jq -r '.result.balance // 0')
+    echo "$b $a"
+  done | sort -n >"$LC/balances"
+  from=$(awk '$1 > 1000000 {print $2; exit}' "$LC/balances")
+  to=$(awk -v f="$from" '$2 != f {print $2; exit}' "$LC/balances")
+  [ -n "$from" ] && [ -n "$to" ] || { cat "$LC/balances"; return 1; }
+  r=$(lj "$D1" call blockchain_module transfer_funds --request "{\"request_id\": \"$SPEND_ID\",
+    \"change_public_key\": \"$from\", \"funding_public_keys\": [\"$from\"],
+    \"recipient_public_key\": \"$to\", \"amount\": 1000}")
+  [ "$(printf '%s' "$r" | jq -r .result.status)" = submitted ] || { echo "  $r"; cat "$LC/balances"; return 1; }
+  printf '%s' "$r" | jq -r .result.tx_hash >"$LC/spend-tx"
+}
+
+# The spend's record still names its transaction.
+spend_kept() {
+  local r
+  r=$(lj "$D1" call blockchain_module spend_status "request_id=$SPEND_ID") || return 1
+  echo "  spend_status: $(printf '%s' "$r" | jq -c .result)"
+  case "$(printf '%s' "$r" | jq -r .result.status)" in submitted | included) ;; *) return 1 ;; esac
+  [ "$(printf '%s' "$r" | jq -r .result.tx_hash)" = "$(cat "$LC/spend-tx")" ]
+}
 
 # --- 2. lcn-node ctl across all 7 modules -------------------------------------
 step "check 2: lcn-node ctl runs calls on all 7 modules"
@@ -317,6 +346,16 @@ c2() {
     chain_progress --for 15s | wc -l | tr -d ' ')
   echo "  blockchain: height rose, wallet ok, chain_progress events in 15 s: $got"
   [ "$got" -gt 0 ] || return 1
+
+  # The operator's CLI holds blockchain's `pow-mining` and `spend` classes. (That
+  # no other consumer does is the flake check `policy`.) The library may stop
+  # mining by itself, so only the stopped state is asserted.
+  for r in pow_start_mining pow_stop_mining; do
+    [ "$(lj "$D1" call blockchain_module $r | jq -r .result.status)" = ok ] || { echo "  $r failed"; return 1; }
+  done
+  [ "$(lj "$D1" call blockchain_module pow_status | jq -r .result.mining)" = false ] || return 1
+  spend || { echo "  the transfer failed"; return 1; }
+  echo "  blockchain: pow_start_mining and pow_stop_mining ok, transfer submitted ($(cat "$LC/spend-tx"))"
 
   r=$(lj "$D1" call openmetrics_module get_info) || return 1
   om_port=$(printf '%s' "$r" | jq -r .result.port)
@@ -782,8 +821,16 @@ else
 fi
 
 # --- 19. State-preserving upgrade (state_transfers) ---------------------------
-step "check 19: lcn-node upgrade preserves state canary via state_transfers"
+step "check 19: lcn-node upgrade with another library and another configuration schema"
 c19() {
+  local k19
+  k19=$(ksum "$D1") && [ -n "$k19" ] || return 1
+  [ -s "$D1/session/state/modules/blockchain/spends.cbor" ] || { echo "  no spends.cbor"; return 1; }
+  # Another schema commitment is another configuration binding, which only a new
+  # instance can have (CONFIGURATION l.145, l.255).
+  local schema=$LC/bc-changed/share/logos-blockchain-module/blockchain_config.cddl
+  perl -pi -e 's/^(  \? open_metrics: bool,)$/$1\n  ? upgrade_check: bool,/' "$schema"
+  [ "$(grep -c "^  ? upgrade_check: bool,$" "$schema")" = 1 ] || return 1
   printf 'lc-upgrade-canary' >"$D1/session/state/modules/blockchain/upgrade_canary.txt"
   # A taken port stops the upgrade before it writes anything. (It used to stop
   # it after the new instances were set, and the next upgrade dropped the move.)
@@ -811,13 +858,16 @@ c19() {
   grep -q "blockchain_module: blockchain -> blockchain_g2 (state_transfers mode=move)" "$LOUT" || return 1
   [ "$(cat "$D1/session/state/modules/blockchain_g2/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g2" ] || return 1
+  [ ! -e "$D1/session/state/modules/blockchain" ] || { echo "  the old state directory is still there"; return 1; }
+  [ "$(ksum "$D1" blockchain_g2)" = "$k19" ] || { echo "  the keystore changed"; return 1; }
   launch_inner afterupg19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
   ready 400 || return 1
   devnet_keys "$D1" || return 1
+  spend_kept || { echo "  the spend's record is lost"; return 1; }
   stop_run && [ "$LCODE" = 0 ] && no_hosts
 }
 if c19; then
-  pass 19 "upgrade moved blockchain -> blockchain_g2 preserving keystore & canary, next run ready"
+  pass 19 "upgrade moved blockchain -> blockchain_g2 with its keystore, spend record & canary, next run ready"
 else
   fail 19 "$(tail -5 "$LOUT")"
 fi

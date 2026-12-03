@@ -84,6 +84,8 @@ nix run github:logos-co/logos-node-nim -- upgrade
 
 The state is **moved, not copied**: the old instances are retired, and an older build cannot run the directory afterwards. Nothing takes a snapshot. The only way back is a copy of `<data-dir>/session/state` made while the node was stopped, so make one first if the directory holds keys you need.
 
+A module whose configuration schema changed gets a new instance too, since an instance keeps its configuration binding (CONFIGURATION l.145, l.255). Its new configuration is this build's, complete. Its whole state directory moves with it: for `blockchain` that is the chain, the keystore and the spend records (`spends.cbor`), so `spend_status` still answers for a request made before the upgrade.
+
 An upgrade that fails (a module that does not start, an interrupted launcher) can be run again with the same or a newer build: it continues the moves that did not finish. The configuration it replaced is kept in `logs/pre-upgrade-configuration-<time>.cbor`. A taken port stops the upgrade before it writes anything.
 
 Path-only changes under equal bytes are re-applied cleanly offline with `daemon config set`.
