@@ -226,9 +226,26 @@
 
       checks = forAllSystems (
         system:
-        import ./nix/checks.nix {
+        let
           pkgs = (logos-sdk-nim.lib.forSystem system).pkgs;
+        in
+        import ./nix/checks.nix {
+          inherit pkgs;
           packages = packagesBySystem.${system};
+        }
+        // {
+          # Mobile plan M2.1: a Rust and a C++ module realized direct_static through
+          # `lcn-common static-table`'s tables, with no dlopen or dlsym.
+          static-table = import ./nix/static-table.nix {
+            inherit pkgs;
+            lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
+            liblogosRuntime = logos-core-nim.packages.${system}.liblogos-runtime;
+            rustBuilt = logos-sdk-rust.packages.${system}.default;
+            rustRendered = logos-sdk-rust.packages.${system}.rendered;
+            cppModule = logos-sdk-cpp.packages.${system}.c6-template-module;
+            logosSdkCpp = logos-sdk-cpp.packages.${system}.logos-sdk-cpp;
+            greeterContract = "${logos-sdk-cpp}/template/contracts/greeter_module.cddl";
+          };
         }
       );
     };

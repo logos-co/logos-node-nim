@@ -159,6 +159,11 @@ nix build .#checks.x86_64-linux.policy --no-update-lock-file
 
 # 20-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file
+
+# Static linking (mobile plan M2.1): the Rust SDK's meter_module and the C++ SDK's template
+# greeter_module, linked into one host and realized direct_static through the tables
+# `lcn-common static-table` writes from their linker lists (no dlopen, no dlsym)
+nix build .#checks.x86_64-linux.static-table --no-update-lock-file
 ```
 
 > **Hardware note:** On `x86_64-linux`, `blockchain_module` requires a CPU with the `adx` instruction set (`G116`).
