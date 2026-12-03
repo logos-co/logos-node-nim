@@ -255,13 +255,15 @@ D9=$LC/d9
 step "check 1: the first run in a fresh data directory"
 launch first "$D1"
 # rln, lez_rln and membership_alloc are built with panic = "abort": a panic must
-# end a host process, never logosd. So each module has a process of its own.
+# end a host process, never logosd. So each module has a process of its own. The
+# eighth is lcn_call's: the launcher's own `delivery_module node_state` call before
+# "the node is ready" starts it.
 if ! ready 600 || ! all_ready "$D1"; then
   fail 1 "not ready: $(tail -10 "$LOUT")"
-elif n1=$(hosts | wc -w | tr -d ' ') && [ "$n1" != 7 ]; then
-  fail 1 "$n1 module host processes for 7 modules"
+elif n1=$(hosts | wc -w | tr -d ' ') && [ "$n1" != 8 ]; then
+  fail 1 "$n1 module host processes for 7 modules and lcn_call"
 else
-  pass 1 "ready, all 7 instances ready in 7 host processes and delivery running ($(states "$D1"))"
+  pass 1 "ready, all 7 instances ready in 8 host processes (lcn_call's with them) and delivery running ($(states "$D1"))"
 fi
 
 # --- 2. lcn-node ctl across all 7 modules -------------------------------------
