@@ -653,7 +653,7 @@ for times in 1 2; do
     await_exit 180
     again=$(grep -c "SIGHUP ended daemon stop: running it once more" "$LOUT")
     stops=$(wc -l <"$LC/hup-stops" | tr -d ' ')
-    if grep -q "SIGTERM to logosd" "$LOUT"; then term=1; else term=0; fi
+    if grep -q "lcn-node: SIGTERM to logosd (pid" "$LOUT"; then term=1; else term=0; fi
     if [ "$LCODE" = 0 ] && [ "$again" = 1 ] && [ "$stops" = 2 ] && [ $term = $((times - 1)) ] &&
       ! alive "$lpid" && no_hosts; then
       echo "  daemon stop ended by SIGHUP $times times: run $stops times, SIGTERM to logosd: $term, exit 0"
@@ -762,7 +762,7 @@ c14() {
   await_line "--- daemon stop --wait" 10 || return 1
   sleep 2
   kill -INT "$LPID"
-  await_line "SIGTERM to logosd" 10 || return 1
+  await_line "lcn-node: SIGTERM to logosd (pid" 10 || return 1
   sleep 2
   kill -INT "$LPID"
   await_line "SIGKILL to logosd" 10 || return 1
