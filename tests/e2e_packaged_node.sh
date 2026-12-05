@@ -54,6 +54,13 @@ ALL_LOGOSD_PIDS=()
 step() { printf '\n=== [+%ds] %s ===\n' "$((SECONDS - T0))" "$*"; }
 die() { echo "N6B E2E FAIL: $*" >&2; exit 1; }
 
+# Each `package install` / `package update` prints its wall time, pass or fail: the evidence on whether
+# the Package Manager's module thread stalls in route work (logos-core-nim tier5-plans/core-pm-stop-red.md).
+now_ms() { date +%s%3N; }
+pkg_time() { # pkg_time WHAT T0_MS EXIT
+  echo "  [time] package $1: $(($(now_ms) - $2)) ms, exit $3"
+}
+
 alive() { [ "${1:-0}" -gt 0 ] && kill -0 "$1" 2>/dev/null; }
 
 hosts_of() {
@@ -95,6 +102,17 @@ stop_daemon() {
 }
 
 cleanup() {
+  local rc=$?
+  # A failed run leaves nothing behind (the Nix sandbox goes), so print every daemon's log (logosd and
+  # its Module Hosts) before stopping them.
+  if [ "$rc" -ne 0 ]; then
+    local f
+    for f in "$WORK"/*.err; do
+      [ -f "$f" ] || continue
+      echo "--- $f (last 2000 lines) ---" >&2
+      tail -n 2000 "$f" >&2
+    done
+  fi
   stop_daemon "release-node" "$REL" "$REL_PID" || true
   stop_daemon "packaged-node" "$NODE" "$NODE_PID" || true
   stop_daemon "seeder" "$SEEDER" "$SEEDER_PID" || true
@@ -325,12 +343,19 @@ grep -q "the configured catalog is in use: sequence 1, 4 entries" "$WORK/node-ru
   die "expected configured catalog sequence 1 (4 entries) log line"
 
 inst_err="$WORK/install-lez.err"
-inst_out=$(nctl --text package install logos.lez_rln 0.5.0 --progress 2>"$inst_err")
+t0=$(now_ms) rc=0
+inst_out=$(nctl --text package install logos.lez_rln 0.5.0 --progress 2>"$inst_err") || rc=$?
+pkg_time "install logos.lez_rln 0.5.0 --progress" "$t0" "$rc"
+[ "$rc" -eq 0 ] || die "package install logos.lez_rln 0.5.0 exited $rc: $inst_out $(cat "$inst_err")"
 echo "  $inst_out"
 grep -q "^progress: " "$inst_err" || die "expected progress lines during package install"
-nctl --text package install logos.rln 0.5.0 | sed 's/^/  /'
-nctl --text package install logos.membership_alloc 0.5.0 | sed 's/^/  /'
-nctl --text package install logos.delivery 0.5.0 | sed 's/^/  /'
+for pkg in logos.rln logos.membership_alloc logos.delivery; do
+  t0=$(now_ms) rc=0
+  inst_out=$(nctl --text package install "$pkg" 0.5.0 2>&1) || rc=$?
+  pkg_time "install $pkg 0.5.0" "$t0" "$rc"
+  [ "$rc" -eq 0 ] || die "package install $pkg 0.5.0 exited $rc: $inst_out"
+  printf '%s\n' "$inst_out" | sed 's/^/  /'
+done
 
 pkg_ls=$(nctl --text package list)
 echo "  package list:"
@@ -470,7 +495,10 @@ done
 echo "  catalog v2 active:"
 printf '%s\n' "$cat2_out" | sed 's/^/    /'
 
-upd_out=$(nctl --text package update logos.lez_rln 0.5.0 --to 0.5.1 --progress 2>"$WORK/upd.err")
+t0=$(now_ms) rc=0
+upd_out=$(nctl --text package update logos.lez_rln 0.5.0 --to 0.5.1 --progress 2>"$WORK/upd.err") || rc=$?
+pkg_time "update logos.lez_rln 0.5.0 --to 0.5.1 --progress" "$t0" "$rc"
+[ "$rc" -eq 0 ] || die "package update logos.lez_rln exited $rc: $upd_out $(cat "$WORK/upd.err")"
 echo "  $upd_out"
 grep -q "^progress: " "$WORK/upd.err" || die "expected progress lines during package update"
 
@@ -583,8 +611,9 @@ for _ in $(seq 1 150); do
 done
 [ "$rel_cat_ok" -eq 1 ] || die "release node did not acquire catalog v1"
 
-rel_rc=0
+rel_rc=0 t0=$(now_ms)
 rel_err=$(rctl --text package install logos.lez_rln 0.5.0 2>&1) || rel_rc=$?
+pkg_time "install logos.lez_rln 0.5.0 (release node, refused)" "$t0" "$rel_rc"
 echo "  release install refusal (exit=$rel_rc): $rel_err"
 [ "$rel_rc" -eq 5 ] || die "expected release install exit 5, got $rel_rc ($rel_err)"
 printf '%s' "$rel_err" | grep -q "signature-verification-failed" ||
