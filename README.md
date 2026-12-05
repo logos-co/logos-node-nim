@@ -103,12 +103,12 @@ nix run github:logos-co/logos-node-nim#pack-all -- \
   --key ./dev.key \
   --kid dev \
   --out ./pkgs \
-  --version 0.4.1
+  --version 0.5.0
 
 # Or stage unsigned multi-platform trees (for merge-stages / external signing)
 nix run github:logos-co/logos-node-nim#pack-all -- \
   --stage-only ./staged \
-  --version 0.4.1
+  --version 0.5.0
 
 # Or select a subset of modules
 nix run github:logos-co/logos-node-nim#pack-all -- \
@@ -124,7 +124,7 @@ nix run github:logos-co/logos-node-nim#pack-all -- \
 3. **Cold start & `D7` auto-recovery:** Initializes the node with `--development` and a development trust anchor (`logosctl trust anchor add --development`), verifies `package_manager` starts without blocking on `storage`, confirms configured package-backed `lez_rln` starts in `unloaded` / `requested` / `prerequisite-unavailable` before install, and verifies automatic recovery to `ready` once installed.
 4. **Runtime `module create --package` (`D1` form `(b)` + Option 2 auto-grants):** Dynamically creates, starts, and calls `rln_module`, `membership_allocation_client_module`, and `delivery_module` with zero operator policy rules and no daemon restart.
 5. **Restart persistence (`TF-44`):** Clean W3-S `daemon stop --wait`, restart, PM kept catalog, fresh handoffs, preserved module state, and pin-store replay (`module create rln_module` without `--package`).
-6. **Live update, `RUN-0997`, removal & `state_transfers`:** Publishes catalog sequence 2 via `lcn-pkg catalog-from` with `logos.lez_rln@0.4.2`, runs `logosctl package update --to 0.4.2`, confirms the running `0.4.1` instance stays untouched (`RUN-0997`), retires dynamic instances (verifying Option 2 auto-grant revocation) and removes their packages, and upgrades via replacement instance `lez_rln_v2` (`0.4.2`) with `state_transfers`.
+6. **Live update, `RUN-0997`, removal & `state_transfers`:** Publishes catalog sequence 2 via `lcn-pkg catalog-from` with `logos.lez_rln@0.5.1`, runs `logosctl package update --to 0.5.1`, confirms the running `0.5.0` instance stays untouched (`RUN-0997`), retires dynamic instances (verifying Option 2 auto-grant revocation) and removes their packages, and upgrades via replacement instance `lez_rln_v2` (`0.5.1`) with `state_transfers`.
 7. **Release-flavour check:** Initializes a second production session (`development: false`) with the same `--development` anchor and confirms `logosctl package install` cleanly refuses the dev-signed package (`signature-verification-failed`).
 
 ## Flake Packages & Apps

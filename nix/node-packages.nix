@@ -65,7 +65,7 @@ let
         installPhase
         passthru
         ;
-      version = "0.4.1";
+      version = "0.5.0";
       src = lib.fileset.toSource {
         root = ./..;
         fileset = lib.fileset.unions [

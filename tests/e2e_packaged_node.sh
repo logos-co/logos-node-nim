@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end packaged node verification for lcn-node v0.4.1 (N-6b + pack-all + lcn-pkg pack/catalog-from):
+# End-to-end packaged node verification for lcn-node v0.5.0 (N-6b + pack-all + lcn-pkg pack/catalog-from):
 #   Dev-signed .lgx producer (`pack-all` backed by `lcn-pkg pack` + `lcn-pkg catalog-from`)
 #   + 2-node loopback Storage seeder (seeder storage_module -> node storage_module over lcn.storage_fetch)
 #   + logos_package_manager + Step 5-8 configured & runtime package-backed modules.
@@ -22,10 +22,10 @@
 #      `membership_allocation_client_module`, and `delivery_module`, with live RPC calls!
 #   6. Restart persistence (item 18 / TF-44): clean W3-S `daemon stop --wait`, restart,
 #      PM kept catalog, fresh handoffs, state canary preserved, runtime pin replay.
-#   7. Live update (`logos.lez_rln` 0.4.1 -> 0.4.2 via `lcn-pkg catalog-from` seq 2 +
-#      `package update`), RUN-0997 (running 0.4.1 instance untouched), retire + Option 2
+#   7. Live update (`logos.lez_rln` 0.5.0 -> 0.5.1 via `lcn-pkg catalog-from` seq 2 +
+#      `package update`), RUN-0997 (running 0.5.0 instance untouched), retire + Option 2
 #      auto-grant revocation, `package remove`, and replacement instance `lez_rln_v2`
-#      (0.4.2) + `state_transfers`.
+#      (0.5.1) + `state_transfers`.
 #   8. Release-flavour check (item 19): second session with development switch OFF refuses
 #      the dev-signed anchor/package cleanly (`signature-verification-failed`).
 
@@ -187,26 +187,26 @@ cat >"$WORK/dev-trust.json" <<EOF
 EOF
 
 # Pack all 6 non-Storage Testnet v0.4 modules in one command!
-"$PACK_ALL" --key "$WORK/dev.key" --kid dev --out "$PKG_DIR" --version 0.4.1
+"$PACK_ALL" --key "$WORK/dev.key" --kid dev --out "$PKG_DIR" --version 0.5.0
 
 # Verify every single one of the 6 .lgx bundles against dev-trust.json!
 for pkg in logos.lez_rln logos.rln logos.membership_alloc logos.delivery logos.blockchain logos.openmetrics; do
-  lgx="$PKG_DIR/${pkg}-0.4.1.lgx"
+  lgx="$PKG_DIR/${pkg}-0.5.0.lgx"
   [ -f "$lgx" ] || die "pack-all did not produce $lgx"
   "$LCN_PKG" verify "$lgx" --trust:"$WORK/dev-trust.json" >/dev/null
   sz=$(wc -c <"$lgx" | tr -d ' ')
-  echo "  verified $pkg@0.4.1 ($sz bytes): $lgx"
+  echo "  verified $pkg@0.5.0 ($sz bytes): $lgx"
 done
 
-# Also test --stage-only on a subset (--modules openmetrics) and pack logos.lez_rln@0.4.2 for live update!
-"$PACK_ALL" --stage-only "$STAGE_DIR" --version 0.4.1 --modules openmetrics >/dev/null
-[ -f "$STAGE_DIR/logos.openmetrics-0.4.1/manifest.cbor" ] || die "--stage-only missing manifest.cbor"
-[ -d "$STAGE_DIR/logos.openmetrics-0.4.1/variants" ] || die "--stage-only missing variants/"
+# Also test --stage-only on a subset (--modules openmetrics) and pack logos.lez_rln@0.5.1 for live update!
+"$PACK_ALL" --stage-only "$STAGE_DIR" --version 0.5.0 --modules openmetrics >/dev/null
+[ -f "$STAGE_DIR/logos.openmetrics-0.5.0/manifest.cbor" ] || die "--stage-only missing manifest.cbor"
+[ -d "$STAGE_DIR/logos.openmetrics-0.5.0/variants" ] || die "--stage-only missing variants/"
 echo "  verified pack-all --stage-only produced manifest.cbor + variants/"
 
-"$PACK_ALL" --key "$WORK/dev.key" --kid dev --out "$PKG_DIR" --version 0.4.2 --modules lez_rln --log-level debug >/dev/null
-"$LCN_PKG" verify "$PKG_DIR/logos.lez_rln-0.4.2.lgx" --trust:"$WORK/dev-trust.json" >/dev/null
-echo "  verified logos.lez_rln@0.4.2 for live update phase"
+"$PACK_ALL" --key "$WORK/dev.key" --kid dev --out "$PKG_DIR" --version 0.5.1 --modules lez_rln --log-level debug >/dev/null
+"$LCN_PKG" verify "$PKG_DIR/logos.lez_rln-0.5.1.lgx" --trust:"$WORK/dev-trust.json" >/dev/null
+echo "  verified logos.lez_rln@0.5.1 for live update phase"
 
 # --- 2. Start loopback Storage seeder & upload v1 packages + catalog-from v1 --
 step "2. Start loopback Storage seeder and upload v1 .lgx archives + catalog-from v1"
@@ -226,22 +226,22 @@ SEEDER_SPR=$(sctl --json call storage_module storage.spr | jq -r '.result.spr //
 [ -n "$SEEDER_SPR" ] || die "could not obtain seeder SPR"
 echo "  seeder storage ready (pid=$SEEDER_PID, spr=${SEEDER_SPR:0:32}...)"
 
-read -r LEZ041_CID LEZ041_LOC < <(upload_to_seeder "$PKG_DIR/logos.lez_rln-0.4.1.lgx")
-read -r RLN041_CID RLN041_LOC < <(upload_to_seeder "$PKG_DIR/logos.rln-0.4.1.lgx")
-read -r MAC041_CID MAC041_LOC < <(upload_to_seeder "$PKG_DIR/logos.membership_alloc-0.4.1.lgx")
-read -r DEL041_CID DEL041_LOC < <(upload_to_seeder "$PKG_DIR/logos.delivery-0.4.1.lgx")
-echo "  uploaded logos.lez_rln@0.4.1          cid=$LEZ041_CID"
-echo "  uploaded logos.rln@0.4.1              cid=$RLN041_CID"
-echo "  uploaded logos.membership_alloc@0.4.1 cid=$MAC041_CID"
-echo "  uploaded logos.delivery@0.4.1         cid=$DEL041_CID"
+read -r LEZ050_CID LEZ050_LOC < <(upload_to_seeder "$PKG_DIR/logos.lez_rln-0.5.0.lgx")
+read -r RLN050_CID RLN050_LOC < <(upload_to_seeder "$PKG_DIR/logos.rln-0.5.0.lgx")
+read -r MAC050_CID MAC050_LOC < <(upload_to_seeder "$PKG_DIR/logos.membership_alloc-0.5.0.lgx")
+read -r DEL050_CID DEL050_LOC < <(upload_to_seeder "$PKG_DIR/logos.delivery-0.5.0.lgx")
+echo "  uploaded logos.lez_rln@0.5.0          cid=$LEZ050_CID"
+echo "  uploaded logos.rln@0.5.0              cid=$RLN050_CID"
+echo "  uploaded logos.membership_alloc@0.5.0 cid=$MAC050_CID"
+echo "  uploaded logos.delivery@0.5.0         cid=$DEL050_CID"
 
 CAT1_OUT=$("$LCN_PKG" catalog-from \
   --storage:main \
   --sequence:1 \
-  --entry:"$PKG_DIR/logos.lez_rln-0.4.1.lgx=$LEZ041_LOC" \
-  --entry:"$PKG_DIR/logos.rln-0.4.1.lgx=$RLN041_LOC" \
-  --entry:"$PKG_DIR/logos.membership_alloc-0.4.1.lgx=$MAC041_LOC" \
-  --entry:"$PKG_DIR/logos.delivery-0.4.1.lgx=$DEL041_LOC" \
+  --entry:"$PKG_DIR/logos.lez_rln-0.5.0.lgx=$LEZ050_LOC" \
+  --entry:"$PKG_DIR/logos.rln-0.5.0.lgx=$RLN050_LOC" \
+  --entry:"$PKG_DIR/logos.membership_alloc-0.5.0.lgx=$MAC050_LOC" \
+  --entry:"$PKG_DIR/logos.delivery-0.5.0.lgx=$DEL050_LOC" \
   --out:"$PKG_DIR/catalog-v1.cbor")
 CAT1_DIGEST=$(printf '%s\n' "$CAT1_OUT" | sed -n 's/^digest: //p')
 [ "${#CAT1_DIGEST}" -eq 64 ] || die "unexpected catalog-from v1 output: $CAT1_OUT"
@@ -254,7 +254,7 @@ step "3. Init packaged node (dev trust anchor), cold start & D7 prerequisite-una
   --bootstrap-spr "$SEEDER_SPR" \
   --catalog-locator "$CAT1_LOC" \
   --catalog-digest "$CAT1_DIGEST" \
-  --lez-version 0.4.1 \
+  --lez-version 0.5.0 \
   --allow-runtime-pins \
   --out "$WORK/node-v1.cbor" >/dev/null
 
@@ -305,10 +305,10 @@ step "4. Acquire catalog over lcn.storage_fetch, install packages, verify D7 aut
 cat_ok=0
 for _ in $(seq 1 150); do
   cat_out=$(nctl --text catalog list 2>/dev/null || true)
-  if printf '%s\n' "$cat_out" | grep -q "logos.lez_rln 0.4.1 (lgx)" &&
-     printf '%s\n' "$cat_out" | grep -q "logos.rln 0.4.1 (lgx)" &&
-     printf '%s\n' "$cat_out" | grep -q "logos.membership_alloc 0.4.1 (lgx)" &&
-     printf '%s\n' "$cat_out" | grep -q "logos.delivery 0.4.1 (lgx)"; then
+  if printf '%s\n' "$cat_out" | grep -q "logos.lez_rln 0.5.0 (lgx)" &&
+     printf '%s\n' "$cat_out" | grep -q "logos.rln 0.5.0 (lgx)" &&
+     printf '%s\n' "$cat_out" | grep -q "logos.membership_alloc 0.5.0 (lgx)" &&
+     printf '%s\n' "$cat_out" | grep -q "logos.delivery 0.5.0 (lgx)"; then
     cat_ok=1
     break
   fi
@@ -325,17 +325,17 @@ grep -q "the configured catalog is in use: sequence 1, 4 entries" "$WORK/node-ru
   die "expected configured catalog sequence 1 (4 entries) log line"
 
 inst_err="$WORK/install-lez.err"
-inst_out=$(nctl --text package install logos.lez_rln 0.4.1 --progress 2>"$inst_err")
+inst_out=$(nctl --text package install logos.lez_rln 0.5.0 --progress 2>"$inst_err")
 echo "  $inst_out"
 grep -q "^progress: " "$inst_err" || die "expected progress lines during package install"
-nctl --text package install logos.rln 0.4.1 | sed 's/^/  /'
-nctl --text package install logos.membership_alloc 0.4.1 | sed 's/^/  /'
-nctl --text package install logos.delivery 0.4.1 | sed 's/^/  /'
+nctl --text package install logos.rln 0.5.0 | sed 's/^/  /'
+nctl --text package install logos.membership_alloc 0.5.0 | sed 's/^/  /'
+nctl --text package install logos.delivery 0.5.0 | sed 's/^/  /'
 
 pkg_ls=$(nctl --text package list)
 echo "  package list:"
 printf '%s\n' "$pkg_ls" | sed 's/^/    /'
-for want in "logos.delivery 0.4.1" "logos.lez_rln 0.4.1" "logos.membership_alloc 0.4.1" "logos.rln 0.4.1"; do
+for want in "logos.delivery 0.5.0" "logos.lez_rln 0.5.0" "logos.membership_alloc 0.5.0" "logos.rln 0.5.0"; do
   printf '%s\n' "$pkg_ls" | grep -qx "$want" || die "missing '$want' in package list"
 done
 
@@ -345,18 +345,18 @@ echo "  configured package-backed lez_rln automatically recovered to ready!"
 SUM1=$(nctl --json module summary lez_rln)
 [ "$(printf '%s' "$SUM1" | jq -r '.result.selection.package.package')" = "logos.lez_rln" ] ||
   die "unexpected lez_rln summary package: $SUM1"
-[ "$(printf '%s' "$SUM1" | jq -r '.result.selection.package.version')" = "0.4.1" ] ||
+[ "$(printf '%s' "$SUM1" | jq -r '.result.selection.package.version')" = "0.5.0" ] ||
   die "unexpected lez_rln summary version: $SUM1"
 [ "$(printf '%s' "$SUM1" | jq -r '.result.selection.signer.public_key')" = "$DEV_PUB" ] ||
   die "unexpected lez_rln summary signer: $SUM1"
 
 WS1=$(nctl --json call lez_rln_module wallet_status --instance lez_rln)
 [ "$(printf '%s' "$WS1" | jq -r .status)" = "ok" ] || die "lez_rln wallet_status failed: $WS1"
-echo "  verified lez_rln summary (logos.lez_rln@0.4.1 + signer) & live wallet_status OK"
+echo "  verified lez_rln summary (logos.lez_rln@0.5.0 + signer) & live wallet_status OK"
 
 # --- 5. Runtime module create --package (D1 form (b) + Option 2 auto-grants) --
 step "5. Runtime 'logosctl module create --package' (rln, membership_alloc, delivery)"
-RLN_CR=$(nctl --json module create rln_module --package logos.rln@0.4.1 --request-key n6b-rln-1)
+RLN_CR=$(nctl --json module create rln_module --package logos.rln@0.5.0 --request-key n6b-rln-1)
 [ "$(printf '%s' "$RLN_CR" | jq -r .status)" = "ok" ] || die "create rln_module failed: $RLN_CR"
 RLN_INST=$(printf '%s' "$RLN_CR" | jq -r '.result.instance')
 nctl module start rln_module --instance "$RLN_INST" >/dev/null
@@ -365,7 +365,7 @@ MEM1=$(nctl --json call rln_module get_memberships "registry_id=$RLN_REG" --inst
 [ "$(printf '%s' "$MEM1" | jq -r .status)" = "ok" ] || die "rln get_memberships failed: $MEM1"
 echo "  dynamic rln_module ($RLN_INST) created, started & called via Option 2 auto-grants OK"
 
-MAC_CR=$(nctl --json module create membership_allocation_client_module --package logos.membership_alloc@0.4.1 --request-key n6b-mac-1)
+MAC_CR=$(nctl --json module create membership_allocation_client_module --package logos.membership_alloc@0.5.0 --request-key n6b-mac-1)
 [ "$(printf '%s' "$MAC_CR" | jq -r .status)" = "ok" ] || die "create membership_allocation_client_module failed: $MAC_CR"
 MAC_INST=$(printf '%s' "$MAC_CR" | jq -r '.result.instance')
 nctl module start membership_allocation_client_module --instance "$MAC_INST" >/dev/null
@@ -374,7 +374,7 @@ MPEER=$(nctl --json call membership_allocation_client_module peer_id --instance 
 [ -n "$MPEER" ] || die "dynamic membership_alloc peer_id empty"
 echo "  dynamic membership_allocation_client_module ($MAC_INST) created, started & called OK (peer=$MPEER)"
 
-DEL_CR=$(nctl --json module create delivery_module --package logos.delivery@0.4.1 --request-key n6b-del-1)
+DEL_CR=$(nctl --json module create delivery_module --package logos.delivery@0.5.0 --request-key n6b-del-1)
 [ "$(printf '%s' "$DEL_CR" | jq -r .status)" = "ok" ] || die "create delivery_module failed: $DEL_CR"
 DEL_INST=$(printf '%s' "$DEL_CR" | jq -r '.result.instance')
 nctl module start delivery_module --instance "$DEL_INST" >/dev/null
@@ -392,7 +392,7 @@ echo "  dynamic delivery_module ($DEL_INST) created, started & called via Option
 
 # --- 6. Restart persistence (item 18 / TF-44) --------------------------------
 step "6. Restart persistence (item 18 / TF-44): clean stop, restart, fresh handoffs, pin replay"
-printf 'n6b-persisted-v041' >"$NODE/state/modules/lez_rln/canary.txt"
+printf 'n6b-persisted-v050' >"$NODE/state/modules/lez_rln/canary.txt"
 
 stop_daemon "packaged-node" "$NODE" "$NODE_PID"
 NODE_PID=0
@@ -405,7 +405,7 @@ wait_state "$NODE" lez_rln ready 60 "$WORK/node-run2.err"
 
 grep -q "the kept catalog is in use" "$WORK/node-run2.err" ||
   die "expected PM to use kept catalog across restart"
-[ "$(cat "$NODE/state/modules/lez_rln/canary.txt")" = "n6b-persisted-v041" ] ||
+[ "$(cat "$NODE/state/modules/lez_rln/canary.txt")" = "n6b-persisted-v050" ] ||
   die "lez_rln state canary lost across restart"
 WS2=$(nctl --json call lez_rln_module wallet_status --instance lez_rln)
 [ "$(printf '%s' "$WS2" | jq -r .status)" = "ok" ] || die "lez_rln wallet_status after restart failed: $WS2"
@@ -420,19 +420,19 @@ RLN_PROBE=$(nctl --json module create rln_module | jq -r '.result.instance // em
 nctl module retire "$RLN_PROBE" >/dev/null
 echo "  restart persistence verified (kept catalog, fresh handoffs, state preserved, pin replay OK)"
 
-# --- 7. Live update (0.4.2), RUN-0997, retire + remove, replacement + state_transfers ---
-step "7. Live package update (0.4.2 via catalog-from), RUN-0997, remove, replacement + state_transfers"
-read -r LEZ042_CID LEZ042_LOC < <(upload_to_seeder "$PKG_DIR/logos.lez_rln-0.4.2.lgx")
-echo "  uploaded logos.lez_rln@0.4.2 cid=$LEZ042_CID"
+# --- 7. Live update (0.5.1), RUN-0997, retire + remove, replacement + state_transfers ---
+step "7. Live package update (0.5.1 via catalog-from), RUN-0997, remove, replacement + state_transfers"
+read -r LEZ051_CID LEZ051_LOC < <(upload_to_seeder "$PKG_DIR/logos.lez_rln-0.5.1.lgx")
+echo "  uploaded logos.lez_rln@0.5.1 cid=$LEZ051_CID"
 
 CAT2_OUT=$("$LCN_PKG" catalog-from \
   --storage:main \
   --sequence:2 \
-  --entry:"$PKG_DIR/logos.lez_rln-0.4.1.lgx=$LEZ041_LOC" \
-  --entry:"$PKG_DIR/logos.lez_rln-0.4.2.lgx=$LEZ042_LOC" \
-  --entry:"$PKG_DIR/logos.rln-0.4.1.lgx=$RLN041_LOC" \
-  --entry:"$PKG_DIR/logos.membership_alloc-0.4.1.lgx=$MAC041_LOC" \
-  --entry:"$PKG_DIR/logos.delivery-0.4.1.lgx=$DEL041_LOC" \
+  --entry:"$PKG_DIR/logos.lez_rln-0.5.0.lgx=$LEZ050_LOC" \
+  --entry:"$PKG_DIR/logos.lez_rln-0.5.1.lgx=$LEZ051_LOC" \
+  --entry:"$PKG_DIR/logos.rln-0.5.0.lgx=$RLN050_LOC" \
+  --entry:"$PKG_DIR/logos.membership_alloc-0.5.0.lgx=$MAC050_LOC" \
+  --entry:"$PKG_DIR/logos.delivery-0.5.0.lgx=$DEL050_LOC" \
   --out:"$PKG_DIR/catalog-v2.cbor")
 CAT2_DIGEST=$(printf '%s\n' "$CAT2_OUT" | sed -n 's/^digest: //p')
 [ "${#CAT2_DIGEST}" -eq 64 ] || die "unexpected catalog-from v2 output: $CAT2_OUT"
@@ -447,7 +447,7 @@ NODE_PID=0
   --bootstrap-spr "$SEEDER_SPR" \
   --catalog-locator "$CAT2_LOC" \
   --catalog-digest "$CAT2_DIGEST" \
-  --lez-version 0.4.1 \
+  --lez-version 0.5.0 \
   --allow-runtime-pins \
   --out "$WORK/node-v2-cat.cbor" >/dev/null
 nctl daemon config set "@$WORK/node-v2-cat.cbor" >/dev/null
@@ -460,28 +460,28 @@ wait_state "$NODE" lez_rln ready 60 "$WORK/node-run3.err"
 cat2_ok=0
 for _ in $(seq 1 150); do
   cat2_out=$(nctl --text catalog list logos.lez_rln 2>/dev/null || true)
-  if printf '%s\n' "$cat2_out" | grep -q "logos.lez_rln 0.4.2 (lgx)"; then
+  if printf '%s\n' "$cat2_out" | grep -q "logos.lez_rln 0.5.1 (lgx)"; then
     cat2_ok=1
     break
   fi
   sleep 0.5
 done
-[ "$cat2_ok" -eq 1 ] || die "catalog v2 did not advertise logos.lez_rln 0.4.2 (last: $cat2_out)"
+[ "$cat2_ok" -eq 1 ] || die "catalog v2 did not advertise logos.lez_rln 0.5.1 (last: $cat2_out)"
 echo "  catalog v2 active:"
 printf '%s\n' "$cat2_out" | sed 's/^/    /'
 
-upd_out=$(nctl --text package update logos.lez_rln 0.4.1 --to 0.4.2 --progress 2>"$WORK/upd.err")
+upd_out=$(nctl --text package update logos.lez_rln 0.5.0 --to 0.5.1 --progress 2>"$WORK/upd.err")
 echo "  $upd_out"
 grep -q "^progress: " "$WORK/upd.err" || die "expected progress lines during package update"
 
-# RUN-0997: existing running lez_rln (0.4.1) instance MUST stay untouched!
+# RUN-0997: existing running lez_rln (0.5.0) instance MUST stay untouched!
 [ "$(module_rec "$NODE" lez_rln | jq -r .state)" = "ready" ] || die "RUN-0997 violated: lez_rln no longer ready"
 SUM_PRE=$(nctl --json module summary lez_rln)
-[ "$(printf '%s' "$SUM_PRE" | jq -r '.result.selection.package.version')" = "0.4.1" ] ||
+[ "$(printf '%s' "$SUM_PRE" | jq -r '.result.selection.package.version')" = "0.5.0" ] ||
   die "RUN-0997 violated: lez_rln version changed while running: $SUM_PRE"
 WS_PRE=$(nctl --json call lez_rln_module wallet_status --instance lez_rln)
 [ "$(printf '%s' "$WS_PRE" | jq -r .status)" = "ok" ] || die "RUN-0997 violated: lez_rln call failed"
-echo "  RUN-0997 verified: running lez_rln (0.4.1) untouched after package update to 0.4.2"
+echo "  RUN-0997 verified: running lez_rln (0.5.0) untouched after package update to 0.5.1"
 
 # Stop & retire dynamic runtime instances and verify Option 2 auto-grant revocation + package remove!
 nctl module stop rln_module --instance "$RLN_INST" >/dev/null
@@ -506,15 +506,15 @@ done
 [ "$revoked_ok" -eq 1 ] || die "expected Option 2 auto-grant revocation logs on retire"
 echo "  retire + Option 2 auto-grant revocation verified for $RLN_INST, $MAC_INST, and $DEL_INST"
 
-nctl --text package remove logos.rln 0.4.1 --progress 2>"$WORK/rm.err" | sed 's/^/  /'
+nctl --text package remove logos.rln 0.5.0 --progress 2>"$WORK/rm.err" | sed 's/^/  /'
 grep -q "progress: removing" "$WORK/rm.err" || die "expected progress: removing"
-nctl --text package remove logos.membership_alloc 0.4.1 | sed 's/^/  /'
-nctl --text package remove logos.delivery 0.4.1 | sed 's/^/  /'
+nctl --text package remove logos.membership_alloc 0.5.0 | sed 's/^/  /'
+nctl --text package remove logos.delivery 0.5.0 | sed 's/^/  /'
 pkg_after=$(nctl --json package list | jq -r '.result.packages[] | "\(.identity.package) \(.identity.version)"')
-[ "$pkg_after" = "logos.lez_rln 0.4.2" ] || die "unexpected package list after update+remove: '$pkg_after'"
+[ "$pkg_after" = "logos.lez_rln 0.5.1" ] || die "unexpected package list after update+remove: '$pkg_after'"
 echo "  package list after update & remove: $pkg_after"
 
-# Upgrade via replacement instance lez_rln_v2 (0.4.2) + state_transfers (move lez_rln -> lez_rln_v2)!
+# Upgrade via replacement instance lez_rln_v2 (0.5.1) + state_transfers (move lez_rln -> lez_rln_v2)!
 stop_daemon "packaged-node" "$NODE" "$NODE_PID"
 NODE_PID=0
 
@@ -525,7 +525,7 @@ NODE_PID=0
   --catalog-digest "$CAT2_DIGEST" \
   --allow-runtime-pins \
   --lez-instance lez_rln_v2 \
-  --lez-version 0.4.2 \
+  --lez-version 0.5.1 \
   --lez-state lez_rln_v2 \
   --transfer-from lez_rln \
   --out "$WORK/node-v2-upgrade.cbor" >/dev/null
@@ -537,17 +537,17 @@ wait_state "$NODE" storage ready 60 "$WORK/node-run4.err"
 wait_state "$NODE" lez_rln_v2 ready 60 "$WORK/node-run4.err"
 
 SUM2=$(nctl --json module summary lez_rln_v2)
-[ "$(printf '%s' "$SUM2" | jq -r '.result.selection.package.version')" = "0.4.2" ] ||
-  die "expected lez_rln_v2 version=0.4.2: $SUM2"
+[ "$(printf '%s' "$SUM2" | jq -r '.result.selection.package.version')" = "0.5.1" ] ||
+  die "expected lez_rln_v2 version=0.5.1: $SUM2"
 [ "$(printf '%s' "$SUM2" | jq -r '.result.selection.signer.public_key')" = "$DEV_PUB" ] ||
   die "expected lez_rln_v2 signer=$DEV_PUB: $SUM2"
 [ -f "$NODE/state/modules/lez_rln_v2/canary.txt" ] ||
   die "state_transfers did not move canary.txt into lez_rln_v2"
-[ "$(cat "$NODE/state/modules/lez_rln_v2/canary.txt")" = "n6b-persisted-v041" ] ||
+[ "$(cat "$NODE/state/modules/lez_rln_v2/canary.txt")" = "n6b-persisted-v050" ] ||
   die "canary.txt contents corrupted during state_transfers"
 WS3=$(nctl --json call lez_rln_module wallet_status --instance lez_rln_v2)
 [ "$(printf '%s' "$WS3" | jq -r .status)" = "ok" ] || die "lez_rln_v2 wallet_status failed: $WS3"
-echo "  replacement lez_rln_v2 (0.4.2) + state_transfers verified (canary moved, wallet_status OK)"
+echo "  replacement lez_rln_v2 (0.5.1) + state_transfers verified (canary moved, wallet_status OK)"
 
 stop_daemon "packaged-node" "$NODE" "$NODE_PID"
 NODE_PID=0
@@ -576,7 +576,7 @@ wait_state "$REL" storage ready 60 "$WORK/rel-run.err"
 rel_cat_ok=0
 for _ in $(seq 1 150); do
   rel_cat=$(rctl --text catalog list 2>/dev/null || true)
-  if printf '%s\n' "$rel_cat" | grep -q "logos.lez_rln 0.4.1 (lgx)"; then
+  if printf '%s\n' "$rel_cat" | grep -q "logos.lez_rln 0.5.0 (lgx)"; then
     rel_cat_ok=1
     break
   fi
@@ -585,7 +585,7 @@ done
 [ "$rel_cat_ok" -eq 1 ] || die "release node did not acquire catalog v1"
 
 rel_rc=0
-rel_err=$(rctl --text package install logos.lez_rln 0.4.1 2>&1) || rel_rc=$?
+rel_err=$(rctl --text package install logos.lez_rln 0.5.0 2>&1) || rel_rc=$?
 echo "  release install refusal (exit=$rel_rc): $rel_err"
 [ "$rel_rc" -eq 5 ] || die "expected release install exit 5, got $rel_rc ($rel_err)"
 printf '%s' "$rel_err" | grep -q "signature-verification-failed" ||

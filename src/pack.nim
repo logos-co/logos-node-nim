@@ -4,7 +4,7 @@
 ##
 ## Subcommands:
 ##   lcn-pack pack-all (--key FILE --kid KID --out DIR | --stage-only DIR)
-##                     [--version 0.4.1] [--modules all|csv]
+##                     [--version 0.5.0] [--modules all|csv]
 ##                     [--platform OS/ARCH[/ABI]] [--log-level LEVEL]
 ##   lcn-pack stage-module --module <lez_rln|rln|delivery> --package NAME --version VER
 ##                         --out-dir DIR [--log-level LEVEL]
@@ -29,7 +29,7 @@ import ./nodelib
 dieName = "lcn-pack"
 
 const
-  DefaultPackageVersion = "0.4.1"
+  DefaultPackageVersion = "0.5.0"
   DefaultPackReason = "Logos Testnet v0.4 node module"
   AllPackModules = [
     "lez_rln",
@@ -685,7 +685,7 @@ proc main() =
   let (pos, opts, flags) = parseFlags(commandLineParams())
   if pos.len == 0 or "--help" in flags or "-h" in flags:
     echo "Usage:"
-    echo "  lcn-pack pack-all (--key FILE --kid KID --out DIR | --stage-only DIR) [--version 0.4.1] [--modules all|csv] [--platform OS/ARCH[/ABI]]"
+    echo "  lcn-pack pack-all (--key FILE --kid KID --out DIR | --stage-only DIR) [--version 0.5.0] [--modules all|csv] [--platform OS/ARCH[/ABI]]"
     echo "  lcn-pack <stage-module|seeder-config|node-config|runtime-id> [OPTIONS]"
     quit(if pos.len == 0: 1 else: 0)
   case pos[0]

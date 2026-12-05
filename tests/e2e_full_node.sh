@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full 7-module E2E verification for lcn-node v0.4.1:
+# Full 7-module E2E verification for lcn-node v0.5.0:
 #   Storage + LEZ RLN + RLN + Membership Allocation Client + Delivery
 #   + Blockchain + OpenMetrics under one logosd.
 #
@@ -428,7 +428,7 @@ stop_node "$OUT2"
 
 # --- 13. State-preserving `lcn-node upgrade` (L3 state_transfers) -------------
 step "13. State-preserving 'lcn-node upgrade' via state_transfers (storage -> storage_g2)"
-printf 'v041-state-transfer-canary' >"$NODE_DIR/session/state/modules/storage/upgrade_canary.txt"
+printf 'v050-state-transfer-canary' >"$NODE_DIR/session/state/modules/storage/upgrade_canary.txt"
 
 P_LOGOSD=$(wrapped LCN_NODE_LOGOSD)
 P_LOGOSCTL=$(wrapped LCN_NODE_LOGOSCTL)
@@ -487,7 +487,7 @@ grep -q "storage_module: storage -> storage_g2 (state_transfers mode=move)" "$UP
   die "upgrade output missing storage -> storage_g2 transfer line"
 [ "$(jq -r .instances.storage "$NODE_DIR/lcn-node.json")" = "storage_g2" ] ||
   die "lcn-node.json instances.storage not updated to storage_g2"
-[ "$(cat "$NODE_DIR/session/state/modules/storage_g2/upgrade_canary.txt")" = "v041-state-transfer-canary" ] ||
+[ "$(cat "$NODE_DIR/session/state/modules/storage_g2/upgrade_canary.txt")" = "v050-state-transfer-canary" ] ||
   die "state_transfers did not preserve upgrade_canary.txt in storage_g2"
 
 # Start normally with the upgraded build and verify storage CID + openmetrics scrape!
