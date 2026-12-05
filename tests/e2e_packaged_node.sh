@@ -23,9 +23,9 @@
 #   6. Restart persistence (item 18 / TF-44): clean W3-S `daemon stop --wait`, restart,
 #      PM kept catalog, fresh handoffs, state canary preserved, runtime pin replay.
 #   7. Live update (`logos.lez_rln` 0.5.0 -> 0.5.1 via `lcn-pkg catalog-from` seq 2 +
-#      `package update`), RUN-0997 (running 0.5.0 instance untouched), retire + Option 2
-#      auto-grant revocation, `package remove`, and replacement instance `lez_rln_v2`
-#      (0.5.1) + `state_transfers`.
+#      `package update`), RUN-0997 (running 0.5.0 instance untouched), retire with no
+#      revocation on retirement (Option 2 auto-grants stay, G728), `package remove`, and
+#      replacement instance `lez_rln_v2` (0.5.1) + `state_transfers`.
 #   8. Release-flavour check (item 19): second session with development switch OFF refuses
 #      the dev-signed anchor/package cleanly (`signature-verification-failed`).
 
@@ -483,7 +483,7 @@ WS_PRE=$(nctl --json call lez_rln_module wallet_status --instance lez_rln)
 [ "$(printf '%s' "$WS_PRE" | jq -r .status)" = "ok" ] || die "RUN-0997 violated: lez_rln call failed"
 echo "  RUN-0997 verified: running lez_rln (0.5.0) untouched after package update to 0.5.1"
 
-# Stop & retire dynamic runtime instances and verify Option 2 auto-grant revocation + package remove!
+# Stop & retire dynamic runtime instances (no revocation on retirement: G728) + package remove!
 nctl module stop rln_module --instance "$RLN_INST" >/dev/null
 wait_state "$NODE" "$RLN_INST" unloaded 60 "$WORK/node-run3.err"
 nctl module retire "$RLN_INST" >/dev/null
@@ -493,23 +493,22 @@ nctl module retire "$MAC_INST" >/dev/null
 nctl module stop delivery_module --instance "$DEL_INST" >/dev/null
 wait_state "$NODE" "$DEL_INST" unloaded 60 "$WORK/node-run3.err"
 nctl module retire "$DEL_INST" >/dev/null
-revoked_ok=0
-for _ in $(seq 1 50); do
-  if grep -q "package auto-grant: revoked grant .* on retire of $RLN_INST" "$WORK/node-run3.err" &&
-     grep -q "package auto-grant: revoked grant .* on retire of $MAC_INST" "$WORK/node-run3.err" &&
-     grep -q "package auto-grant: revoked grant .* on retire of $DEL_INST" "$WORK/node-run3.err"; then
-    revoked_ok=1
-    break
-  fi
-  sleep 0.2
-done
-[ "$revoked_ok" -eq 1 ] || die "expected Option 2 auto-grant revocation logs on retire"
-echo "  retire + Option 2 auto-grant revocation verified for $RLN_INST, $MAC_INST, and $DEL_INST"
 
 nctl --text package remove logos.rln 0.5.0 --progress 2>"$WORK/rm.err" | sed 's/^/  /'
 grep -q "progress: removing" "$WORK/rm.err" || die "expected progress: removing"
 nctl --text package remove logos.membership_alloc 0.5.0 | sed 's/^/  /'
 nctl --text package remove logos.delivery 0.5.0 | sed 's/^/  /'
+# No revocation on retirement (G728): the daemon keeps a retired instance's Option 2
+# auto-grants and logs no revocation. The daemon logs its "package auto-grant:" lines
+# at info, which these logs carry, as run 1's issuing lines show.
+for inst in "$RLN_INST" "$MAC_INST" "$DEL_INST"; do
+  grep -q "package auto-grant: issued publish-event grant .* to $inst\$" "$WORK/node-run1.err" ||
+    die "expected run 1's auto-grant issue line for $inst"
+done
+if grep "package auto-grant: revoked grant" "$WORK/node-run3.err"; then
+  die "a retirement revoked an Option 2 auto-grant (G728: no revocation on retirement)"
+fi
+echo "  retire with no revocation on retirement verified for $RLN_INST, $MAC_INST, and $DEL_INST"
 pkg_after=$(nctl --json package list | jq -r '.result.packages[] | "\(.identity.package) \(.identity.version)"')
 [ "$pkg_after" = "logos.lez_rln 0.5.1" ] || die "unexpected package list after update+remove: '$pkg_after'"
 echo "  package list after update & remove: $pkg_after"
