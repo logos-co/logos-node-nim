@@ -127,11 +127,11 @@
         "rust-rapidsnark": "rust-rapidsnark"
       },
       "locked": {
-        "lastModified": 1796145587,
-        "narHash": "sha256-nw3weVSJiPOSgEoiKZvGbltqEm4ti2wTNn9uTiEkMUE=",
+        "lastModified": 1796452585,
+        "narHash": "sha256-f6Z3nQw0+WCeS+41tG1S7HZYb7gJlzCy11Anixam3LY=",
         "owner": "dlipicar",
         "repo": "logos-blockchain",
-        "rev": "d15f99940c88db51214f01d8d64b5fe2dbc2734e",
+        "rev": "fe89ad89f02f685c730c3d8046b3d23115a50b5c",
         "type": "github"
       },
       "original": {
@@ -213,15 +213,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1796156415,
-        "narHash": "sha256-qljC0T76j8VkgivB2mtYiNmcCnRf6rjvN+nxBARC+MQ=",
+        "lastModified": 1796430400,
+        "narHash": "sha256-WXcbOnV3nViK23QKiBMwSo8sBfkGa3lsRkJ3Q1w7CPQ=",
         "owner": "logos-co",
         "repo": "logos-core-nim",
-        "rev": "fff7f60f98471aa0d2cce06bd6b1cda163ebfb68",
+        "rev": "67b91a7c5d5c341078880bc725eb25b39efde410",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
+        "ref": "v0.5.2",
         "repo": "logos-core-nim",
         "type": "github"
       }
@@ -242,11 +243,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1796136739,
-        "narHash": "sha256-PhRv0TKaIFEgUVmA06wWDFYDQ9ioK4VdlSfHTkMEQTk=",
+        "lastModified": 1796446317,
+        "narHash": "sha256-a4hb4OdetRdaj/af0c7fId579UeyOXcqzCW8e1SRTkE=",
         "owner": "dlipicar",
         "repo": "logos-delivery",
-        "rev": "c8184bf6559a0a5104f9f742da0661d7174222b6",
+        "rev": "78480d12b951d9f8733074e43b7920bae5f36a9c",
         "type": "github"
       },
       "original": {
@@ -260,6 +261,9 @@
     "logos-lez-rln": {
       "inputs": {
         "lez": "lez",
+        "logos-core-nim": [
+          "logos-core-nim"
+        ],
         "logos-sdk-common": [
           "logos-sdk-common"
         ],
@@ -269,6 +273,9 @@
         "logos-sdk-rust": [
           "logos-sdk-rust"
         ],
+        "logosd-nim": [
+          "logosd-nim"
+        ],
         "nixpkgs": [
           "logos-lez-rln",
           "logos-sdk-common",
@@ -277,11 +284,11 @@
       },
       "locked": {
         "dir": "logos-lez-rln-module/logos_module",
-        "lastModified": 1796086502,
-        "narHash": "sha256-/FnhVSzSadE32TjXdXNWQvO0JTXi/i7oLoTwdPimyBI=",
+        "lastModified": 1796447502,
+        "narHash": "sha256-//G4hD/i0WhBQWCuFAlDGSCVJRyS+dab4RnT4DWY4yE=",
         "owner": "dlipicar",
         "repo": "logos-rln-modules",
-        "rev": "82b4328889cbe7877b2bafc138926c9378ed023c",
+        "rev": "dfe052add77752147455e9655c338106b44bd8ac",
         "type": "github"
       },
       "original": {
@@ -354,11 +361,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1796137202,
-        "narHash": "sha256-0IrMNQJbMZEJ7b/rjMZ36S27N6/aBUT01VL0X0PAC68=",
+        "lastModified": 1796446682,
+        "narHash": "sha256-4ZbDt5mDmNxw5VPlJislcbcw6R944SqUj7/qlWOfw+I=",
         "owner": "dlipicar",
         "repo": "logos-membership-allocation-client-module",
-        "rev": "1e512d9901ca1874b2a8b0f22162ec385c353d9f",
+        "rev": "85180393ebc5a9f371aace542e72136ae46d9fd2",
         "type": "github"
       },
       "original": {
@@ -441,11 +448,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1796138315,
-        "narHash": "sha256-YYZq3U8S+o/eg+EBtnI67BURrWb3x7X+v3h19+qllvg=",
+        "lastModified": 1796446346,
+        "narHash": "sha256-gkVs6fiLe+241fj5H9Ir37zpqBA0ncrZIkRgiTBbUnc=",
         "owner": "dlipicar",
         "repo": "openmetrics-module",
-        "rev": "5eb2de266075835944abb5f96453091728f9eb49",
+        "rev": "be1d546988b3859fe2b2270ce402235cda05e20b",
         "type": "github"
       },
       "original": {
@@ -459,6 +466,9 @@
     "logos-rln": {
       "inputs": {
         "lez": "lez_2",
+        "logos-core-nim": [
+          "logos-core-nim"
+        ],
         "logos-sdk-common": [
           "logos-sdk-common"
         ],
@@ -468,6 +478,9 @@
         "logos-sdk-rust": [
           "logos-sdk-rust"
         ],
+        "logosd-nim": [
+          "logosd-nim"
+        ],
         "nixpkgs": [
           "logos-rln",
           "logos-sdk-common",
@@ -476,11 +489,11 @@
       },
       "locked": {
         "dir": "logos-rln-module/logos_module",
-        "lastModified": 1796086502,
-        "narHash": "sha256-/FnhVSzSadE32TjXdXNWQvO0JTXi/i7oLoTwdPimyBI=",
+        "lastModified": 1796447502,
+        "narHash": "sha256-//G4hD/i0WhBQWCuFAlDGSCVJRyS+dab4RnT4DWY4yE=",
         "owner": "dlipicar",
         "repo": "logos-rln-modules",
-        "rev": "82b4328889cbe7877b2bafc138926c9378ed023c",
+        "rev": "dfe052add77752147455e9655c338106b44bd8ac",
         "type": "github"
       },
       "original": {
@@ -498,11 +511,11 @@
         "nixpkgs-nph": "nixpkgs-nph"
       },
       "locked": {
-        "lastModified": 1796147498,
-        "narHash": "sha256-MVG7ojPXMMhyn9zninbZtXVCEMnwgoutL7iGUIJikeg=",
+        "lastModified": 1796429571,
+        "narHash": "sha256-nv2/TonxwpSFl+4bMnHQbkpgDwLsYs1zNzG3EGGxc1c=",
         "owner": "logos-co",
         "repo": "logos-sdk-common",
-        "rev": "bcdfddc6b66f21a37b928208d30cfa2e364b6d66",
+        "rev": "e701e580de3b497ed4d1d22a11bc7292c000124c",
         "type": "github"
       },
       "original": {
@@ -523,11 +536,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796086314,
-        "narHash": "sha256-B0YGcSoThuecjpnKlsN1kXrSeid7sDO/SFSLxkC/3IU=",
+        "lastModified": 1796430655,
+        "narHash": "sha256-I7gWfjc1TxJ8RzVzzWh4386vIEeu+Zdf+sswjUeD0u4=",
         "owner": "logos-co",
         "repo": "logos-sdk-cpp",
-        "rev": "f9257e61fab2f3ff76709dfec35db82804667f66",
+        "rev": "20e32b307d837e6221c05543a2399e4771f8ba49",
         "type": "github"
       },
       "original": {
@@ -546,11 +559,11 @@
         "nixpkgs-nph": "nixpkgs-nph_2"
       },
       "locked": {
-        "lastModified": 1796147532,
-        "narHash": "sha256-xTDmImgcvSzxJe8xpodXGvQ41QETywBWRWyDObAXm6Y=",
+        "lastModified": 1796429734,
+        "narHash": "sha256-aZ+k2PyctJJeqpaSi3soNrQvL24a3zeMEMpkF7cj+cs=",
         "owner": "logos-co",
         "repo": "logos-sdk-nim",
-        "rev": "2eb89b0d2e4336e6a4028b5146be9caa3a7a65f9",
+        "rev": "ca32af69b9e5ca02d594635117820c82f8b9da66",
         "type": "github"
       },
       "original": {
@@ -578,11 +591,11 @@
         "rust-overlay": "rust-overlay_4"
       },
       "locked": {
-        "lastModified": 1796086436,
-        "narHash": "sha256-TOzunXxoFU5slF1nRJnKJdm0y9vVcWtEV+OVI8HmL58=",
+        "lastModified": 1796432473,
+        "narHash": "sha256-Jxm0XBzwLltao7axzmMJLVGh5TaKvdYV58gNL7FALe8=",
         "owner": "logos-co",
         "repo": "logos-sdk-rust",
-        "rev": "09c315293aa2624ddb0eedbcdd898627f0aea271",
+        "rev": "3e10bbaa19e8d82def2f1690e0ab02929846467a",
         "type": "github"
       },
       "original": {
@@ -607,11 +620,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1796137860,
-        "narHash": "sha256-lDf/1SN688lZG1+oPU56vBwmOlk2eK5h5Q9mK3hai/s=",
+        "lastModified": 1796446317,
+        "narHash": "sha256-cq/xm1WZ+6OMO8dOoeomeCZ1SG47PAi/mTLBdyONFG8=",
         "owner": "dlipicar",
         "repo": "logos-storage-nim",
-        "rev": "fe43ffaee99e33471f2a200a20e0bf165bb324b6",
+        "rev": "a3ffa137ce5d99c1e56088d86ec215ca7b0a681a",
         "type": "github"
       },
       "original": {
@@ -640,11 +653,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796160073,
-        "narHash": "sha256-27m/6DN8Nu1FPKj8gaHDmOjy48crvMVAixjqx0q6RwU=",
+        "lastModified": 1796433687,
+        "narHash": "sha256-4Apxtw2045rSXnXEYn6Vysvp/znsIA18BYF0oeQiYOY=",
         "owner": "logos-co",
         "repo": "logosd-nim",
-        "rev": "54ae645e18ea7f119569da4a9460503826b3c58b",
+        "rev": "01d0ffca3e6590feed0ac67a0f00dc07cc32cc5f",
         "type": "github"
       },
       "original": {

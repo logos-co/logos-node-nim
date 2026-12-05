@@ -8,7 +8,7 @@
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     logos-core-nim = {
-      url = "github:logos-co/logos-core-nim";
+      url = "github:logos-co/logos-core-nim/v0.5.2";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
@@ -39,12 +39,16 @@
       url = "github:dlipicar/logos-rln-modules/logos-core-module?dir=logos-lez-rln-module/logos_module";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
       inputs.logos-sdk-rust.follows = "logos-sdk-rust";
     };
     logos-rln = {
       url = "github:dlipicar/logos-rln-modules/logos-core-module?dir=logos-rln-module/logos_module";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
       inputs.logos-sdk-rust.follows = "logos-sdk-rust";
     };
     logos-membership-allocation-client = {
