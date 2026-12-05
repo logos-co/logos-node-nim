@@ -7,12 +7,20 @@
 # 2. as the app m22-spike.apk installs, through `run-as` (the app's user, the runas_app domain,
 #    its own files directory), the programs from its native-library directory: spike_unix_probe
 #    in the files directory, then spike_mobile_host;
-# 3. in the app's own process, the one the zygote starts for its activity (untrusted_app):
-#    libspike_app.so's thread runs the probe in the files directory, then the host with
-#    activity.cbor, and leaves its output in files/activity.txt.
+# 3. in the app's own process, the one the zygote starts for its activity (untrusted_app), after
+#    `pm clear`, so the framework makes the app's files directory afresh (its mode is shown).
+#    Two launches, one Runtime each (G925): spike_module's route to meter_module over local
+#    transport, with the endpoint base the Runtime makes (files/t/work/endpoints), then with the
+#    files directory itself as the base, to show what the base check answers. Each time
+#    libspike_app.so's thread runs the probe, then the host, and the endpoint directory and
+#    socket are listed with their modes;
+# 4. under a real policy (the Capability Authority, authority.cbor), as a plain program under
+#    adb shell.
 #
 # Writes DIR/transcript.txt (default build/spike-android) and stops the emulator. Exits 0 when
-# spike_mobile_host passed all three times; the probes' results are evidence either way.
+# spike_mobile_host passed under adb shell, through run-as, over local transport in the app's
+# process and under the policy; the probes' results and the files-directory base's answer are
+# evidence either way.
 #
 # Usage: spike-android [DIR]
 
@@ -114,6 +122,33 @@ on_device() { # on_device SECONDS COMMAND
   adb "$1" shell "$2; echo LCN_EXIT=\$?" 2>&1 | tr -d '\r'
 }
 status_of() { sed -n 's/^LCN_EXIT=\([0-9]*\)$/\1/p' | tail -1; }
+# One launch of the activity, one run (spike_native_activity.c): the configuration goes in through
+# run-as, then FILES/go names the run; its output is FILES/NAME.txt, and FILES/NAME.done ends it.
+activity_run() { # activity_run NAME CONFIG DIR BASE: DIR the run's directory under files
+  local name=$1 config=$2 dir=$3 base=$4 done_line
+  echo "-- the activity, run $name ($config, endpoint base $base)"
+  adb 20 logcat -c >/dev/null 2>&1 || true
+  { adb 60 shell am start -W -n "$appId/android.app.NativeActivity" || true; } | tr -d '\r'
+  echo "the files directory now (one stat):"
+  on_device 30 "run-as $appId sh -c 'stat -c \"%A %a %U %G %n\" files; ls -ldZ files'"
+  to_app "$spike/$config" "$config"
+  on_device 30 "run-as $appId sh -c 'umask 077; rm -rf files/$dir; mkdir files/$dir'"
+  on_device 30 "run-as $appId sh -c 'printf \"$name\\n$config\\n$base\\n\" > files/go.tmp && mv files/go.tmp files/go'"
+  end=$((SECONDS + 600))
+  while [ "$SECONDS" -lt "$end" ] && ! adb 20 shell run-as "$appId" cat "files/$name.done" >/dev/null 2>&1; do
+    sleep 2
+  done
+  echo "the app's processes (user, pid, SELinux context):"
+  adb 20 shell ps -A -o USER,PID,LABEL,NAME | tr -d '\r' | grep -E "LABEL|$appId" || true
+  { adb 20 shell run-as "$appId" cat "files/$name.txt" 2>&1 || true; } | tr -d '\r' | tee "$work/$name.txt"
+  done_line=$({ adb 20 shell run-as "$appId" cat "files/$name.done" 2>/dev/null || true; } | tr -d '\r')
+  echo "files/$name.done: ${done_line:-(none)}"
+  if [ -z "$done_line" ]; then
+    echo "the activity did not finish; the log's lines about it:"
+    adb 30 logcat -d | tr -d '\r' | grep -E "$appId|NativeActivity|DEBUG|libspike_app" | tail -60 || true
+  fi
+  adb 20 shell am force-stop "$appId" || true
+}
 # Copies FILE into the app's files directory as NAME through run-as, and checks it arrived whole.
 # The device shell gets one string, so the redirection is run-as's shell's, in the app's directory.
 to_app() { # to_app FILE NAME
@@ -136,7 +171,8 @@ run() {
 
   echo "== 1. a plain program under adb shell, in $dest"
   adb 60 shell mkdir -p "$dest/run"
-  adb 300 push "$spike/lib/." "$spike/bin/." "$spike/shell.cbor" "$dest/" >/dev/null
+  adb 300 push "$spike/lib/." "$spike/bin/." "$spike/shell.cbor" "$spike/authority.cbor" "$dest/" \
+    >/dev/null
   adb 60 shell chmod 755 "$dest/spike_mobile_host" "$dest/spike_unix_probe"
   echo "-- spike_unix_probe $dest"
   on_device 120 "cd $dest && ./spike_unix_probe $dest" | tee "$work/shell-probe.txt"
@@ -159,38 +195,35 @@ run() {
     tee "$work/app-host.txt"
 
   echo "== 3. the app's own process (its activity, android.app.NativeActivity + libspike_app.so)"
-  to_app "$spike/activity.cbor" activity.cbor
-  on_device 60 "run-as $appId sh -c 'mkdir -p files/activity && rm -f files/activity.done files/activity.txt'"
+  files=/data/user/0/$appId/files
+  echo "pm clear: the framework makes the app's data directories afresh at the next launch"
+  adb 60 shell pm clear "$appId" | tr -d '\r'
   adb 20 shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
   adb 20 shell wm dismiss-keyguard >/dev/null 2>&1 || true
-  adb 20 logcat -c >/dev/null 2>&1 || true
-  { adb 60 shell am start -W -n "$appId/android.app.NativeActivity" || true; } | tr -d '\r'
-  end=$((SECONDS + 600))
-  while [ "$SECONDS" -lt "$end" ] && ! adb 20 shell run-as "$appId" cat files/activity.done >/dev/null 2>&1; do
-    sleep 2
-  done
-  echo "the app's processes (user, pid, SELinux context):"
-  adb 20 shell ps -A -o USER,PID,LABEL,NAME | tr -d '\r' | grep -E "LABEL|$appId" || true
-  { adb 20 shell run-as "$appId" cat files/activity.txt 2>&1 || true; } | tr -d '\r' | tee "$work/activity.txt"
-  done_line=$({ adb 20 shell run-as "$appId" cat files/activity.done 2>/dev/null || true; } | tr -d '\r')
-  echo "files/activity.done: ${done_line:-(none)}"
-  if [ -z "$done_line" ]; then
-    echo "the activity did not finish; the log's lines about it:"
-    adb 30 logcat -d | tr -d '\r' | grep -E "$appId|NativeActivity|DEBUG|libspike_app" | tail -60 || true
-  fi
-  adb 20 shell am force-stop "$appId" || true
+  activity_run transport transport.cbor t "$files/t/work/endpoints"
+  activity_run files-base files-base.cbor f "$files"
+
+  echo "== 4. a real policy: the Capability Authority decides (a plain program under adb shell)"
+  on_device 600 "cd $dest && mkdir -p ca && ./spike_mobile_host authority.cbor --authority ca" |
+    tee "$work/authority-host.txt"
 
   echo "== summary"
   echo "unix-stream probe under adb shell ($dest): exit $(status_of <"$work/shell-probe.txt")"
   echo "unix-stream probe as the app (its files directory): exit $(status_of <"$work/app-probe.txt")"
   echo "spike_mobile_host under adb shell: exit $(status_of <"$work/shell-host.txt")"
   echo "spike_mobile_host as the app: exit $(status_of <"$work/app-host.txt")"
-  activity_probe=$(sed -n 's/^LCN_PROBE_EXIT=\([0-9]*\)$/\1/p' "$work/activity.txt" | tail -1)
-  activity_host=$(sed -n 's/^LCN_HOST_EXIT=\([0-9]*\)$/\1/p' "$work/activity.txt" | tail -1)
+  exit_in() { sed -n "s/^$1=\\([0-9]*\\)\$/\\1/p" "$work/$2.txt" | tail -1; }
+  activity_probe=$(exit_in LCN_PROBE_EXIT transport)
+  transport_host=$(exit_in LCN_HOST_EXIT transport)
+  files_host=$(exit_in LCN_HOST_EXIT files-base)
   echo "unix-stream probe in the app's own process: exit ${activity_probe:-(none)}"
-  echo "spike_mobile_host in the app's own process: exit ${activity_host:-(none)}"
+  echo "spike_mobile_host in the app's own process, meter over local transport: exit ${transport_host:-(none)}"
+  grep -E '^  .*(socket|directory), mode' "$work/transport.txt" | sed 's/^/  /' || true
+  echo "the same with the files directory as the endpoint base: exit ${files_host:-(none)}; the Runtime's answer:"
+  grep -E 'FAILED|endpoint' "$work/files-base.txt" | grep -vE '^endpoints|^  /' | head -3 | sed 's/^/  /' || true
+  echo "spike_mobile_host under the Capability Authority (adb shell): exit $(status_of <"$work/authority-host.txt")"
   if [ "$(status_of <"$work/shell-host.txt")" = 0 ] && [ "$(status_of <"$work/app-host.txt")" = 0 ] &&
-    [ "$activity_host" = 0 ]; then
+    [ "$transport_host" = 0 ] && [ "$(status_of <"$work/authority-host.txt")" = 0 ]; then
     echo "SPIKE_ANDROID_OK"
   fi
 }

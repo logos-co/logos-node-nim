@@ -218,8 +218,17 @@ let
         $meterCommitment $greeterCommitment
       python3 ${../spike/mobile_config.py} build/app.cbor /data/user/0/${appId}/files/run \
         $meterCommitment $greeterCommitment
-      python3 ${../spike/mobile_config.py} build/activity.cbor \
-        /data/user/0/${appId}/files/activity $meterCommitment $greeterCommitment
+      # The app's own process (G925): spike_module's route to meter_module over local transport,
+      # first with the Runtime's own endpoint base (WORK/endpoints, which it makes 0700), then
+      # with the framework's files directory itself as the base.
+      files=/data/user/0/${appId}/files
+      python3 ${../spike/mobile_config.py} build/transport.cbor $files/t \
+        $meterCommitment $greeterCommitment --transport
+      python3 ${../spike/mobile_config.py} build/files-base.cbor $files/f \
+        $meterCommitment $greeterCommitment --transport --endpoint-dir $files
+      # A real policy instead of allow-all: the Capability Authority decides.
+      python3 ${../spike/mobile_config.py} build/authority.cbor /data/local/tmp/lcn-m22/ca \
+        $meterCommitment $greeterCommitment --authority
 
       echo "== m22-spike.apk (no code of its own, NativeActivity, debuggable)"
       mkdir -p apk/lib/x86_64
@@ -266,8 +275,8 @@ let
     installPhase = ''
       runHook preInstall
       mkdir -p $out
-      cp -r build/lib build/bin build/app build/gen build/lists build/build.txt build/shell.cbor \
-        build/app.cbor build/activity.cbor build/m22-spike.apk $out/
+      cp -r build/lib build/bin build/app build/gen build/lists build/build.txt build/*.cbor \
+        build/m22-spike.apk $out/
       cp build/exports-* build/undefined-* build/list-* $out/
       runHook postInstall
     '';

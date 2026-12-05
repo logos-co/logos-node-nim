@@ -11,7 +11,16 @@ interfaces (RUNTIME l.1368; engine `expects`), so an instance that states none i
 candidate for any route. Each is a `logos.schema_commitment` as deterministic CBOR, in hex,
 from `contract-root --commitment`, and goes into the document as it is.
 
-  mobile_config.py OUT BASE METER_COMMITMENT_HEX GREETER_COMMITMENT_HEX
+  mobile_config.py OUT BASE METER_COMMITMENT_HEX GREETER_COMMITMENT_HEX [OPTION...]
+
+  --transport          one routing rule: spike_module's route to meter_module uses local
+                       transport (RUNTIME l.846-856; G254), as core's test_transported does;
+  --endpoint-dir DIR   runtime.endpoint_dir (default: the Runtime's, WORK/endpoints);
+  --authority          the policy is `capability-authority` instead of allow-all: the
+                       Capability Authority instance `ca` (the library's own direct_static
+                       binding), and a policy that lets `spike` start and query meter-1 and
+                       greeter-1 and use their two routes, and nothing else
+                       (docs/AUTHORITY-POLICY.md). spike_module starts `ca` first.
 """
 
 import json
@@ -63,18 +72,135 @@ def module(instance, name, commitment=None):
     return m
 
 
+def cset(items):
+    """A set as the authority's policy takes it: ascending by deterministic-CBOR bytes."""
+    return sorted(items, key=enc)
+
+
+def authority_policy(meter, greeter):
+    route = ["call", "establish-route", "renew-route"]
+    return {
+        "format": "logos-core-nim.authority-policy.v1",
+        "source": "m22-spike.phone",
+        "rules": cset(
+            [
+                # The authority's own notifications (AUTHORITY-POLICY.md, "Explicit permissions").
+                {
+                    "kind": "allow",
+                    "subject": {"modules": ["logos_capability_authority"]},
+                    "scopes": [
+                        {
+                            "kind": "provider-access",
+                            "contract": "capability-authority",
+                            "actions": ["publish-event"],
+                            "access": {"publish_events": ["observed_change"]},
+                        }
+                    ],
+                },
+                # The orchestration. Runtime Control: a lifecycle or observation request names
+                # its target's module beside the instance, and only targets naming modules alone
+                # cover it (AUTHORITY-POLICY.md, G295); establish_route, renew_route and
+                # close_route name no instance or a route, which no targets cover. Execution: the
+                # two example modules, in direct mode.
+                {
+                    "kind": "allow",
+                    "subject": {"instances": ["spike"]},
+                    "scopes": cset(
+                        [
+                            {
+                                "kind": "runtime-control",
+                                "methods": cset(["get_readiness", "start_module"]),
+                                "targets": {
+                                    "modules": cset(
+                                        ["greeter_module", "logos_capability_authority", "meter_module"]
+                                    )
+                                },
+                            },
+                            {
+                                "kind": "runtime-control",
+                                "methods": cset(["close_route", "establish_route", "renew_route"]),
+                            },
+                            {
+                                "kind": "module-execution",
+                                "targets": {"modules": cset(["greeter_module", "meter_module"])},
+                                "actions": cset(["start", "stop"]),
+                                "modes": ["direct"],
+                            },
+                        ]
+                    ),
+                },
+                # The two routes, each to its one provider. A discovery names the contract and
+                # no provider, so it has a pattern of its own.
+                {
+                    "kind": "allow",
+                    "subject": {"instances": ["spike"]},
+                    "scopes": cset(
+                        [
+                            {
+                                "kind": "provider-access",
+                                "contract": Raw(bytes.fromhex(meter)),
+                                "actions": ["discover"],
+                            },
+                            {
+                                "kind": "provider-access",
+                                "contract": Raw(bytes.fromhex(meter)),
+                                "actions": cset(route),
+                                "providers": {"instances": ["meter-1"]},
+                            },
+                            {
+                                "kind": "provider-access",
+                                "contract": Raw(bytes.fromhex(greeter)),
+                                "actions": ["discover"],
+                            },
+                            {
+                                "kind": "provider-access",
+                                "contract": Raw(bytes.fromhex(greeter)),
+                                "actions": cset(route),
+                                "providers": {"instances": ["greeter-1"]},
+                            },
+                        ]
+                    ),
+                },
+            ]
+        ),
+    }
+
+
 def main():
     out, base, meter, greeter = sys.argv[1:5]
-    doc = {
-        "runtime": {"work_dir": base + "/work", "store_dir": base + "/store"},
-        "policy": {"kind": "allow-all"},
-        "orchestration": "spike",
-        "modules": [
-            module("spike", "spike_module"),
-            module("meter-1", "meter_module", meter),
-            module("greeter-1", "greeter_module", greeter),
-        ],
-    }
+    opts = sys.argv[5:]
+    runtime = {"work_dir": base + "/work", "store_dir": base + "/store"}
+    modules = [
+        module("spike", "spike_module"),
+        module("meter-1", "meter_module", meter),
+        module("greeter-1", "greeter_module", greeter),
+    ]
+    policy = {"kind": "allow-all"}
+    doc = {"orchestration": "spike"}
+    i = 0
+    while i < len(opts):
+        o = opts[i]
+        if o == "--transport":
+            doc["routing"] = [
+                {"caller": "spike_module", "callee": "meter_module", "mode": "local-transport"}
+            ]
+        elif o == "--endpoint-dir":
+            i += 1
+            runtime["endpoint_dir"] = opts[i]
+        elif o == "--authority":
+            runtime["state_root"] = base + "/state"
+            ca = module("ca", "logos_capability_authority")
+            ca["state_assignment"] = "ca"
+            modules.append(ca)
+            policy = {
+                "kind": "capability-authority",
+                "authority": "ca",
+                "policy": authority_policy(meter, greeter),
+            }
+        else:
+            raise SystemExit("mobile_config.py: unknown option " + o)
+        i += 1
+    doc.update({"runtime": runtime, "policy": policy, "modules": modules})
     with open(out, "wb") as f:
         f.write(enc(doc))
     print("app-config " + out + ": " + json.dumps(doc, sort_keys=True, default=bytes.hex))

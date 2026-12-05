@@ -7,10 +7,14 @@
  * (runas_app).
  *
  * ANativeActivity_onCreate starts one thread and returns (the activity's main thread must not
- * block). The thread sends stdout and stderr to FILES/activity.txt, runs spike_unix_probe(FILES)
- * and spike_mobile_host(FILES/activity.cbor), prints each one's exit status, and last writes
- * FILES/activity.done ("PROBE HOST"). run-android.sh reads both through run-as and stops the
- * app. A second onCreate in the same process (the activity made again) starts nothing. */
+ * block). The thread waits, up to 300 s, for FILES/go, which run-android.sh writes through
+ * run-as once the configuration is in place. Its lines: a run's NAME, its CONFIG (relative to
+ * FILES), and the endpoint base to show, or "-". The thread removes go, sends stdout and stderr
+ * to FILES/NAME.txt, prints the files directory's own mode and owner (as the framework made
+ * it), runs spike_unix_probe(FILES) and spike_mobile_host(FILES/CONFIG, base), prints each
+ * one's exit status, and last writes FILES/NAME.done ("PROBE HOST"). One Runtime per process
+ * lifetime, so each run is a launch of its own. A second onCreate in the same process (the
+ * activity made again) starts nothing. */
 
 #define _GNU_SOURCE
 #include <android/native_activity.h>
@@ -19,34 +23,70 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 int spike_unix_probe(const char *base);
-int spike_mobile_host(const char *config_path);
+int spike_mobile_host(const char *config_path, const char *endpoints, const char *authority);
 
 static char files[512];
 static int started = 0;
 
+static void chomp(char *s) {
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) s[--n] = 0;
+}
+
 static void *work(void *unused) {
   (void)unused;
-  char path[600];
-  snprintf(path, sizeof path, "%s/activity.txt", files);
+  char path[600], name[128] = "", config[256] = "", base[512] = "";
+  snprintf(path, sizeof path, "%s/go", files);
+  for (int i = 0; i < 1500; i++) {
+    FILE *g = fopen(path, "re");
+    if (g != NULL) {
+      int ok = fgets(name, sizeof name, g) != NULL && fgets(config, sizeof config, g) != NULL &&
+               fgets(base, sizeof base, g) != NULL;
+      fclose(g);
+      if (ok) break;
+      name[0] = 0;
+    }
+    struct timespec t = {0, 200 * 1000 * 1000};
+    nanosleep(&t, NULL);
+  }
+  if (name[0] == 0) return NULL;
+  unlink(path);
+  chomp(name);
+  chomp(config);
+  chomp(base);
+
+  snprintf(path, sizeof path, "%s/%s.txt", files, name);
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd < 0) return NULL;
   dup2(fd, 1);
   dup2(fd, 2);
   close(fd);
   setvbuf(stdout, NULL, _IOLBF, 0);
-  printf("== the app's own process: the activity's thread, files directory %s\n", files);
+  printf("== the app's own process: run %s, the activity's thread, files directory %s\n", name,
+         files);
+  struct stat st;
+  if (stat(files, &st) == 0) {
+    printf("the files directory, as the framework made it: mode 0%03o, owner uid %d gid %d; this uid "
+           "%d\n",
+           (unsigned)(st.st_mode & 07777), (int)st.st_uid, (int)st.st_gid, (int)geteuid());
+  } else {
+    printf("the files directory: stat: %s\n", strerror(errno));
+  }
   printf("-- spike_unix_probe %s\n", files);
   int probe = spike_unix_probe(files);
   printf("LCN_PROBE_EXIT=%d\n", probe);
-  snprintf(path, sizeof path, "%s/activity.cbor", files);
-  printf("-- spike_mobile_host %s\n", path);
-  int host = spike_mobile_host(path);
+  snprintf(path, sizeof path, "%s/%s", files, config);
+  printf("-- spike_mobile_host %s%s%s\n", path, strcmp(base, "-") ? " --endpoints " : "",
+         strcmp(base, "-") ? base : "");
+  int host = spike_mobile_host(path, strcmp(base, "-") ? base : NULL, NULL);
   printf("LCN_HOST_EXIT=%d\n", host);
   fflush(stdout);
-  snprintf(path, sizeof path, "%s/activity.done", files);
+  snprintf(path, sizeof path, "%s/%s.done", files, name);
   FILE *f = fopen(path, "we");
   if (f != NULL) {
     fprintf(f, "%d %d\n", probe, host);
