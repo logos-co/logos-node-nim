@@ -33,8 +33,11 @@ export CC="$toolchain/clang" CXX="$toolchain/clang++"
 nm_() { "$xcrun" nm "$@"; }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/lcn-ios-spike-XXXXXX")
-udid=""
+# `run` runs in the tee pipeline below, a subshell, so the simulator it creates is known here
+# only through $work/udid.
 cleanup() {
+  local udid=""
+  [ ! -s "$work/udid" ] || udid=$(cat "$work/udid")
   if [ -n "$udid" ]; then
     "$xcrun" simctl shutdown "$udid" >/dev/null 2>&1 || true
     "$xcrun" simctl delete "$udid" >/dev/null 2>&1 || true
@@ -139,7 +142,7 @@ run() {
   if [ "$isolation" = 1 ]; then echo "ISOLATION_OK"; else echo "ISOLATION_FAILED"; fi
 
   echo "== 5. the simulator"
-  local runtimes runtime device status=0
+  local runtimes runtime device udid status=0
   runtimes=$("$xcrun" simctl list runtimes -j)
   runtime=$(jq -r '[.runtimes[] | select(.isAvailable and (.identifier | test("SimRuntime\\.iOS-[0-9]+-[0-9]+$")))]
     | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty' <<<"$runtimes")
@@ -150,6 +153,7 @@ run() {
   device=$(jq -r --arg r "$runtime" '.runtimes[] | select(.identifier == $r)
     | [.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | first | .identifier // empty' <<<"$runtimes")
   udid=$("$xcrun" simctl create "lcn-m22-spike-$$" "$device" "$runtime")
+  echo "$udid" >"$work/udid"
   echo "booting $device on $runtime ($udid)"
   "$xcrun" simctl boot "$udid"
   if ! timeout 300 "$xcrun" simctl bootstatus "$udid" -b >/dev/null; then
