@@ -8,13 +8,15 @@
 ## - delivery: lcn-node's standalone value (no RLN, no discovery), with the peer's QUIC
 ##   address as its one static node;
 ## - rln: no registry and `provision: false`, so no route to lez_rln_module is needed;
-## - openmetrics: storage and delivery as its targets, on a free loopback port.
+## - openmetrics: storage and delivery as its targets, on a free loopback port;
+## - storage: the peer's storage node (its DHT SPR) as its one `network.bootstrap` node, so
+##   the manifest lookup, which asks the DHT only, can find the peer.
 ##
 ## Policy allow-all [IMPL]: the spike is about sharing a process; the Capability Authority is
 ## not exercised. Every instance gets lcn-node's initial permissions (host-ambient, G110).
 ##
 ##   spike-config OUT BASE PEER_MULTIADDR STORAGE_PKG DELIVERY_PKG RLN_PKG OPENMETRICS_PKG
-##                FETCH_CDDL METRICS_CDDL
+##                FETCH_CDDL METRICS_CDDL STORAGE_BOOTSTRAP_SPR
 ##
 ## Prints the openmetrics port.
 
@@ -67,7 +69,7 @@ proc staticImpl(binding: string): LcnAppImplementation =
     arm_Direct_static: LcnAppImplementationARDirectStaticMap(binding: binding),
   )
 
-proc storageValue(): seq[byte] =
+proc storageValue(bootstrap: string): seq[byte] =
   encodeCbor(
     cborMap(
       (
@@ -75,6 +77,7 @@ proc storageValue(): seq[byte] =
         cborMap(
           (cbor"listen_ip", cbor"127.0.0.1"),
           (cbor"nat", cborMap((cbor"extip", cbor"127.0.0.1"))),
+          (cbor"bootstrap", cborArray(cbor(bootstrap))),
         ),
       ),
       (cbor"log", cborMap((cbor"level", cbor"info"))),
@@ -132,11 +135,14 @@ proc openmetricsValue(port: uint16): seq[byte] =
 
 proc main() =
   let a = commandLineParams()
-  if a.len != 9:
-    die("OUT BASE PEER STORAGE DELIVERY RLN OPENMETRICS FETCH_CDDL METRICS_CDDL")
+  if a.len != 10:
+    die(
+      "OUT BASE PEER STORAGE DELIVERY RLN OPENMETRICS FETCH_CDDL METRICS_CDDL " &
+        "STORAGE_BOOTSTRAP_SPR"
+    )
   let (outPath, base, peer) = (a[0], a[1], a[2])
   let (storagePkg, deliveryPkg, rlnPkg, omPkg) = (a[3], a[4], a[5], a[6])
-  let (fetchCddl, metricsCddl) = (a[7], a[8])
+  let (fetchCddl, metricsCddl, storageBootstrap) = (a[7], a[8], a[9])
   let fetchDoc = readFile(fetchCddl)
   let metricsDoc = readFile(metricsCddl)
   let port = freePort()
@@ -168,7 +174,7 @@ proc main() =
       "storage", "storage_module", storagePkg,
       rootOf(storagePkg / "storage_module.cddl", [fetchDoc, metricsDoc]),
       ascending(rootOf(fetchCddl), rootOf(metricsCddl)),
-      storageValue(),
+      storageValue(storageBootstrap),
     ),
     entry(
       "delivery", "delivery_module", deliveryPkg,

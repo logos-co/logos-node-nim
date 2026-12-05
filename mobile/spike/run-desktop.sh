@@ -1,11 +1,17 @@
-# run-desktop.sh (mobile plan M2.2, §5 steps 1-5): the driver of the desktop spike, sourced
+# run-desktop.sh (mobile plan M2.2, §5 steps 1-5 and 8): the driver of the desktop spike, sourced
 # by nix/spike.nix's `spike-desktop` with these set:
 #   SPIKE_HOST SPIKE_CONFIG PEER_CONFIG LOGOSCTL LOGOSD_PKG MODULE_HOST
 #   STORAGE_PKG DELIVERY_PKG RLN_PKG OPENMETRICS_PKG FETCH_CDDL METRICS_CDDL   and W, a work dir.
 #
-# 1. The second delivery node: logosd hosting delivery_module alone (peer-config), its QUIC
-#    address read with `logosctl call delivery_module node_info field=multiaddrs`.
-# 2. The spike's configuration, with that address as delivery's one static node.
+# 1. The second node: logosd hosting delivery_module and storage_module (peer-config). Delivery's
+#    QUIC address is read with `logosctl call delivery_module node_info field=multiaddrs`.
+#    Storage's peer id, TCP address and SPR with `logosctl call storage_module debug`; then the
+#    peer uploads a 32 MiB object of random bytes from its import root (`upload_file`), so the
+#    object is on the peer only. sync/peer-storage gives the host the peer id, the address, the CID and the
+#    file (which the spike reads only to compare what it fetched).
+# 2. The spike's configuration, with delivery's address as its one static node and storage's
+#    SPR as the spike storage's one bootstrap node (storage finds a manifest through the DHT
+#    only; a direct connect alone does not put the peer in the DHT's table).
 # 3. The peer subscribes to /lcn/m22/a2b/proto and streams message_received; once the host
 #    wrote sync/subscribed, the peer sends on /lcn/m22/b2a/proto every 2 s, and once the
 #    peer's stream shows one of the host's payloads it writes sync/peer-heard.
@@ -30,7 +36,9 @@ if [ "$owner" != 0 ] && [ "$owner" != "$(id -u)" ]; then
   LOGOSCTL=$W/logosd/bin/logosctl
   MODULE_HOST=$W/logosd/libexec/logos-core/logos-module-host
 fi
-"$PEER_CONFIG" "$W/peer.cbor" "$DELIVERY_PKG" "$MODULE_HOST" "$METRICS_CDDL"
+mkdir -p "$W/peer-files"
+"$PEER_CONFIG" "$W/peer.cbor" "$DELIVERY_PKG" "$STORAGE_PKG" "$MODULE_HOST" "$FETCH_CDDL" \
+  "$METRICS_CDDL" "$W/peer-files"
 # The peer is a detached logosd: it is stopped however this run ends (on macOS a build runs
 # without a sandbox that would end it).
 stream=""
@@ -75,6 +83,30 @@ quic=$(printf '%s\n' "$maddrs" | grep -oE '/ip4/127\.0\.0\.1/udp/[0-9]+/quic-v1'
 static_node="$quic/p2p/$peer_id"
 echo "the spike's delivery static node (QUIC only): $static_node"
 
+echo "== the second storage node (the same logosd)"
+ctl_ok '{status, state: .result.state}' "logosctl module wait storage_module" \
+  module wait storage_module --state ready || { stop_run "the peer's storage did not start"; return 1; }
+for _ in $(seq 240); do
+  node=$(ctl call storage_module status | jq -r '.result.node // empty')
+  [ "$node" = running ] && break
+  sleep 0.5
+done
+echo "peer storage status: $(ctl call storage_module status | jq -c .result)"
+debug=$(ctl call storage_module debug)
+sp_id=$(printf '%s' "$debug" | jq -r '.result.peer_id // empty')
+sp_addr=$(printf '%s' "$debug" | jq -r '.result.addrs[]?' | grep -E '^/ip4/127\.0\.0\.1/tcp/[0-9]+$' | head -1)
+sp_spr=$(printf '%s' "$debug" | jq -r '.result.spr // empty')
+echo "peer storage peer_id: $sp_id, addrs: $(printf '%s' "$debug" | jq -c '.result.addrs')"
+[ -n "$sp_id" ] && [ -n "$sp_addr" ] || { stop_run "the peer's storage has no TCP address: $debug"; return 1; }
+[ -n "$sp_spr" ] || { stop_run "the peer's storage has no SPR: $debug"; return 1; }
+object="$W/peer-files/m22-object.bin"
+head -c $((32 * 1024 * 1024)) /dev/urandom > "$object"
+up=$(ctl call storage_module upload_file "path=$object")
+cid=$(printf '%s' "$up" | jq -r '.result.cid // empty')
+[ -n "$cid" ] || { stop_run "the peer's upload_file failed: $up"; return 1; }
+echo "the peer uploaded $(wc -c < "$object" | tr -d ' ') bytes as $cid (on the peer only)"
+printf '%s\n' "$sp_id" "$sp_addr" "$cid" "$object" > "$W/sync/peer-storage"
+
 ctl call delivery_module subscribe content_topic=/lcn/m22/a2b/proto | jq -c .
 "$LOGOSCTL" --session-dir "$peer" --json subscribe delivery_module message_received --for 600s \
   > "$W/peer-events.jsonl" 2> "$W/peer-events.err" &
@@ -82,7 +114,8 @@ stream=$!
 
 echo "== the spike's configuration"
 metrics_port=$("$SPIKE_CONFIG" "$W/spike.cbor" "$W/spike" "$static_node" \
-  "$STORAGE_PKG" "$DELIVERY_PKG" "$RLN_PKG" "$OPENMETRICS_PKG" "$FETCH_CDDL" "$METRICS_CDDL")
+  "$STORAGE_PKG" "$DELIVERY_PKG" "$RLN_PKG" "$OPENMETRICS_PKG" "$FETCH_CDDL" "$METRICS_CDDL" \
+  "$sp_spr")
 echo "app-config: $(wc -c < "$W/spike.cbor") bytes, openmetrics on 127.0.0.1:$metrics_port"
 
 # The peer's side of the exchange, beside the host.

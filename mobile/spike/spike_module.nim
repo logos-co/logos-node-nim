@@ -15,9 +15,12 @@
 ## - `wait-init SECONDS`: until `_MODULE_init` has run;
 ## - `start MODULE INSTANCE`: start_module, then get_readiness until ready.
 ##
-## On a desktop (spike_steps_desktop.nim), §5 steps 2-5:
+## On a desktop (spike_steps_desktop.nim), §5 steps 2-5 and 8:
 ##
 ## - `storage`: 1 MiB put and read back through storage_module's route;
+## - `storage-connect PEER_ID ADDR`, `storage-fetch CID`, `storage-fetch-status CID ID`,
+##   `storage-fetched CID ID FILE`: an object on the second node only, fetched over the
+##   network into this node's store, then read back and compared with FILE;
 ## - `delivery-info`, `delivery-subscribe TOPIC`, `delivery-send TOPIC PAYLOAD`,
 ##   `delivery-wait TOPIC SECONDS`, `delivery-heard TOPIC PAYLOAD`;
 ## - `rln`: the keystore and `validate_proof` (`not_ready`);

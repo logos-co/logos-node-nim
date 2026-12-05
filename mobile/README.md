@@ -33,12 +33,22 @@ The program runs the plan's §5 steps 1-5 and 8:
 
 1. Every instance reaches `ready`.
 2. Storage: 1 MiB is put, read back, and compared.
-3. Delivery: messages are exchanged both ways with a second delivery node (the same desktop
-   module, hosted by logosd), over QUIC, without RLN.
+3. Delivery: messages are exchanged both ways with a second node (logosd, hosting the same
+   desktop delivery and storage modules), over QUIC, without RLN.
 4. rln: the keystore has no registries, and `validate_proof` answers `not_ready`.
 5. openmetrics serves storage's and delivery's metrics on 127.0.0.1. The program reads them
    with a plain socket.
-8. Isolation (G106):
+8. Storage over the network, at the same time as step 3: the second node's storage uploads a
+   32 MiB object of random bytes, so the object is on that node only. The program's storage
+   has that node as its one DHT bootstrap node (storage looks a manifest up through the DHT
+   only), dials it (TCP and Noise, storage's only transport) and starts the object's download
+   before step 3, asking again while the lookup answers `not_found`; the download's progress
+   is printed with a timestamp when step 3 begins and ends.
+   Then the object is read from the program's own store and compared with the file. Storage
+   carries BoringSSL but has no TLS path (its libp2p switch has no QUIC transport at the pin
+   lcn-node locks), so delivery's QUIC exchange is the one TLS handshake.
+
+   Isolation (G106):
    - Each library's exports against its own list.
    - Its undefined symbols against the other libraries' exports.
    - Its NEEDED libraries.
@@ -75,6 +85,11 @@ The app-config states `meter-1`'s and `greeter-1`'s primary contracts: the Runti
 route's candidates from the instances' records, so an instance with none is no candidate.
 `contract-root --commitment` gives each `logos.schema_commitment` from the contract's CDDL.
 
+Both phones also run the host once under a real policy (`authority.cbor`, `--authority ca`):
+the policy is `capability-authority`, and the Capability Authority that liblogos_runtime links
+decides every operation. `spike_module` starts it first, then the two instances. The policy
+(`mobile_config.py`) grants `spike` exactly what the run uses.
+
 **Android** (x86_64 Linux with `/dev/kvm`). `spike-android-x86_64` is built with the NDK from
 logos-sdk-common's `android-ndk`. It holds the libraries, the two programs, the evidence and
 `m22-spike.apk`. The package has no code of its own: its one activity is the platform's
@@ -84,7 +99,15 @@ own adb server) and runs the unix-stream probe and the host three ways:
 
 1. as a plain program under `adb shell`, in `/data/local/tmp`;
 2. through `run-as`: the app's user, the `runas_app` domain, the app's files directory;
-3. in the app's own process, the one the zygote starts for the activity (`untrusted_app`).
+3. in the app's own process, the one the zygote starts for the activity (`untrusted_app`),
+   after `pm clear`, so the framework makes the files directory afresh and its mode is shown.
+   Two launches, one Runtime each: `transport.cbor` routes `spike_module` to `meter_module`
+   over local transport, with the endpoint base the Runtime makes (`WORK/endpoints`, 0700);
+   `files-base.cbor` names the files directory itself as the base, to show that the Runtime
+   refuses it (the framework makes it 0771). The host lists the endpoint base, its directories
+   and its sockets with their modes. `run-android.sh` names each run in `files/go`, through
+   `run-as`, once the configuration is in place;
+4. under the real policy, as a plain program under `adb shell`.
 
 The probe (`spike_unix_probe.c`) makes the local unix-stream profile's four moves in the
 directory it is given: create, validate (the listening state), connect, and the peer check.
@@ -98,7 +121,8 @@ nix run 'git+https://…/lcn-node?dir=mobile#spike-android' -- build/spike-andro
 **iOS** (the Mac, with Xcode). Nix does not pin Xcode, so `build-ios-spike [DIR]` is an app. It
 runs core's, the Rust SDK's and the C++ SDK's own iOS builds, builds `spike_module` and the
 host for the arm64 simulator, prints the evidence, and runs the host in a simulator of its own
-(the newest iOS runtime installed). Run it with `DEVELOPER_DIR` unset.
+(the newest iOS runtime installed), under allow-all and then under the real policy. Run it
+with `DEVELOPER_DIR` unset.
 
 ```sh
 env -u DEVELOPER_DIR nix run 'git+https://…/lcn-node?dir=mobile#build-ios-spike' -- build/spike-ios

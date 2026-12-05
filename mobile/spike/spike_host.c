@@ -5,9 +5,11 @@
  *
  *   spike_host CONFIG SYNC_DIR
  *
- * SYNC_DIR is where it meets the driver (run-desktop.sh), which runs the second delivery
- * node: the host writes `subscribed` once subscribed, and the driver writes `peer-heard`
- * once the peer heard the host's message. Exit 0 when every step passed.
+ * SYNC_DIR is where it meets the driver (run-desktop.sh), which runs the second node: the
+ * host writes `subscribed` once subscribed, and the driver writes `peer-heard` once the
+ * peer heard the host's message, and `peer-storage`, the object the peer's storage holds
+ * (§5 step 8: fetched over the network while step 3's exchange runs). Exit 0 when every
+ * step passed.
  *
  * It prints, before create, after start, once every instance is running, after the steps
  * and after destroy: the signal dispositions (1-31), the open descriptors, the threads and
@@ -57,6 +59,48 @@ static void touch(const char *dir, const char *name) {
   snprintf(p, sizeof p, "%s/%s", dir, name);
   FILE *f = fopen(p, "w");
   if (f != NULL) fclose(f);
+}
+
+/* Milliseconds since the host started (CLOCK_MONOTONIC), for the overlap of §5 step 8's fetch
+ * with step 3's exchange. */
+static long long t_start = -1;
+static long long t_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  long long now = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+  if (t_start < 0) t_start = now;
+  return now - t_start;
+}
+
+/* §5 step 8 (C2): the object on the second node, as run-desktop.sh wrote it to sync/peer-storage:
+ * the peer's storage peer id, its TCP address, the object's CID, and the file it was uploaded
+ * from (read only to compare). */
+typedef struct {
+  char peer_id[256], addr[256], cid[256], path[2048];
+} peer_object_t;
+
+static int read_peer_object(const char *dir, peer_object_t *o) {
+  char p[4096];
+  snprintf(p, sizeof p, "%s/peer-storage", dir);
+  FILE *f = fopen(p, "r");
+  if (f == NULL) return 0;
+  char *fields[] = {o->peer_id, o->addr, o->cid, o->path};
+  size_t sizes[] = {sizeof o->peer_id, sizeof o->addr, sizeof o->cid, sizeof o->path};
+  int n = 0;
+  for (; n < 4 && fgets(fields[n], (int)sizes[n], f) != NULL; n++)
+    fields[n][strcspn(fields[n], "\n")] = 0;
+  fclose(f);
+  return n == 4;
+}
+
+/* One fetch_status reading, stamped. */
+static void fetch_progress(const char *when, const peer_object_t *o, const char *id) {
+  char arg[512], out[1024];
+  snprintf(arg, sizeof arg, "%s %s", o->cid, id);
+  int r = quiet_step("storage-fetch-status", arg, out, sizeof out);
+  printf("t+%lld ms: step 8 [storage fetch, %s]: %s\n", t_ms(), when, r ? out : "FAIL");
+  if (!r) printf("  %s\n", out);
+  fflush(stdout);
 }
 
 static void sleep_ms(int ms) {
@@ -113,6 +157,7 @@ int main(int argc, char **argv) {
   size_t len = fread(buf, 1, sizeof buf, f);
   fclose(f);
   setvbuf(stdout, NULL, _IOLBF, 0);
+  t_ms();
 
   read_dispositions(before_create);
   snapshot("before create", 0);
@@ -153,6 +198,36 @@ int main(int argc, char **argv) {
       /* §5 step 2: 1 MiB put and read back through storage_module's route. */
       step("step 2", "storage", "");
 
+      /* §5 step 8 (C2): an object on the second node only. The spike's storage dials it (TCP and
+       * Noise) and starts the object's download before step 3, so storage's and delivery's
+       * libp2p stacks work at the same time; the download's progress is read with a timestamp
+       * when step 3 begins and ends. */
+      peer_object_t obj;
+      char download_id[64] = "";
+      if (!read_peer_object(sync, &obj)) {
+        printf("step 8 [storage over the network]: FAIL: no sync/peer-storage\n");
+        failures++;
+      } else {
+        char arg[2600];
+        snprintf(arg, sizeof arg, "%s %s", obj.peer_id, obj.addr);
+        if (step("step 8 (storage over the network)", "storage-connect", arg)) {
+          char out[1024];
+          if (quiet_step("storage-fetch", obj.cid, out, sizeof out)) {
+            size_t n = strcspn(out, " "); /* the id, before " (asked …)" */
+            if (n >= sizeof download_id) n = sizeof download_id - 1;
+            memcpy(download_id, out, n);
+            download_id[n] = '\0';
+            printf("t+%lld ms: step 8 [storage-fetch %s]: started, download_id %s\n", t_ms(),
+                   obj.cid, out);
+          } else {
+            printf("t+%lld ms: step 8 [storage-fetch %s]: FAIL: %s\n", t_ms(), obj.cid, out);
+            failures++;
+          }
+        }
+      }
+      if (download_id[0]) fetch_progress("as step 3 begins", &obj, download_id);
+      printf("t+%lld ms: step 3 begins\n", t_ms());
+
       /* §5 step 3: publish to and receive from the second delivery node (no RLN). */
       step("step 3", "delivery-info", "");
       if (step("step 3", "delivery-subscribe", "/lcn/m22/b2a/proto")) {
@@ -174,6 +249,14 @@ int main(int argc, char **argv) {
       printf("step 3 (host to peer): %s: %d sends; the peer %s\n", heard ? "PASS" : "FAIL", sent,
              heard ? "heard one (run-desktop.sh shows which)" : "heard none in 120 s");
       if (!heard) failures++;
+      printf("t+%lld ms: step 3 ends\n", t_ms());
+      if (download_id[0]) {
+        fetch_progress("as step 3 ends", &obj, download_id);
+        char arg[2600];
+        snprintf(arg, sizeof arg, "%s %s %s", obj.cid, download_id, obj.path);
+        step("step 8 (storage over the network)", "storage-fetched", arg);
+        printf("t+%lld ms: step 8 ends\n", t_ms());
+      }
 
       /* §5 step 4: a keystore with no registries; validate_proof answers not_ready. */
       step("step 4", "rln", "");
