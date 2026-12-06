@@ -45,6 +45,21 @@
         "type": "github"
       }
     },
+    "crane_4": {
+      "locked": {
+        "lastModified": 1780532242,
+        "narHash": "sha256-D+BsdpxmtUwtqGoY0IXPhHgTlmqgcZKCEo1oMyn7ep0=",
+        "owner": "ipetkov",
+        "repo": "crane",
+        "rev": "59a82a1222dd3b2080b5cc52a1a2e8d5f1b77f37",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ipetkov",
+        "repo": "crane",
+        "type": "github"
+      }
+    },
     "lcn-node": {
       "inputs": {
         "logos-blockchain": "logos-blockchain",
@@ -124,6 +139,35 @@
         ],
         "rust-overlay": "rust-overlay_3",
         "rust-rapidsnark": "rust-rapidsnark_3"
+      },
+      "locked": {
+        "lastModified": 1791669386,
+        "narHash": "sha256-Tf2YnXIqbAmz2BnEk747WEOnAW6xOlszoe2mn85hRLU=",
+        "owner": "logos-blockchain",
+        "repo": "logos-execution-zone",
+        "rev": "1a003bfbfb89fcf987f62975cd08a401169e1b8c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-blockchain",
+        "repo": "logos-execution-zone",
+        "rev": "1a003bfbfb89fcf987f62975cd08a401169e1b8c",
+        "type": "github"
+      }
+    },
+    "lez_3": {
+      "inputs": {
+        "crane": "crane_4",
+        "logos-blockchain-circuits": "logos-blockchain-circuits_4",
+        "logos-nix": "logos-nix_3",
+        "nixpkgs": [
+          "logos-rln-mobile",
+          "lez",
+          "logos-nix",
+          "nixpkgs"
+        ],
+        "rust-overlay": "rust-overlay_5",
+        "rust-rapidsnark": "rust-rapidsnark_4"
       },
       "locked": {
         "lastModified": 1791669386,
@@ -240,6 +284,25 @@
         "type": "github"
       }
     },
+    "logos-blockchain-circuits_4": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_13"
+      },
+      "locked": {
+        "lastModified": 1781004244,
+        "narHash": "sha256-zd4XYY+HPOMJXigHQDmXDvt7D1988YNPUwPPznhpFdA=",
+        "owner": "logos-blockchain",
+        "repo": "logos-blockchain-circuits",
+        "rev": "2846ee7a4cfa24458bb8063412ab2e753b344d2f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-blockchain",
+        "repo": "logos-blockchain-circuits",
+        "rev": "2846ee7a4cfa24458bb8063412ab2e753b344d2f",
+        "type": "github"
+      }
+    },
     "logos-core-nim": {
       "inputs": {
         "logos-sdk-common": [
@@ -334,6 +397,39 @@
         "owner": "dlipicar",
         "ref": "logos-core-module",
         "repo": "logos-delivery",
+        "type": "github"
+      }
+    },
+    "logos-delivery-mobile": {
+      "inputs": {
+        "logos-sdk-common": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-nim": [
+          "lcn-node",
+          "logos-sdk-nim"
+        ],
+        "nixpkgs": [
+          "logos-delivery-mobile",
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "dir": "logos_module",
+        "lastModified": 1796522672,
+        "narHash": "sha256-UdYmE3upe6hDSMrz/IrvEZoKMkM+QAFxSRUNX7CIQkA=",
+        "owner": "dlipicar",
+        "repo": "logos-delivery",
+        "rev": "3a9c90abb62211ff7c400ee042d0558abf2e40e2",
+        "type": "github"
+      },
+      "original": {
+        "dir": "logos_module",
+        "owner": "dlipicar",
+        "repo": "logos-delivery",
+        "rev": "3a9c90abb62211ff7c400ee042d0558abf2e40e2",
         "type": "github"
       }
     },
@@ -505,6 +601,25 @@
         "type": "github"
       }
     },
+    "logos-nix_3": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_14",
+        "nixpkgs-windows": "nixpkgs-windows_3"
+      },
+      "locked": {
+        "lastModified": 1789006373,
+        "narHash": "sha256-XMsTZhPheGAX+hPd1InIfFwSm8lzdTo3cKC4l2J6Pf0=",
+        "owner": "logos-co",
+        "repo": "logos-nix",
+        "rev": "2ab5416a1fb92d6fa3f0dee9a57500df614c4b5d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-nix",
+        "type": "github"
+      }
+    },
     "logos-openmetrics": {
       "inputs": {
         "logos-core-nim": [
@@ -610,6 +725,50 @@
         "type": "github"
       }
     },
+    "logos-rln-mobile": {
+      "inputs": {
+        "lez": "lez_3",
+        "logos-core-nim": [
+          "logos-core-nim"
+        ],
+        "logos-sdk-common": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-nim": [
+          "lcn-node",
+          "logos-sdk-nim"
+        ],
+        "logos-sdk-rust": [
+          "logos-sdk-rust"
+        ],
+        "logosd-nim": [
+          "lcn-node",
+          "logosd-nim"
+        ],
+        "nixpkgs": [
+          "logos-rln-mobile",
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "dir": "logos-rln-module/logos_module",
+        "lastModified": 1796516370,
+        "narHash": "sha256-9lXhl+95Z2nb6EHTbMdMKhrlbzT3hm41AgiC09t9mKo=",
+        "owner": "dlipicar",
+        "repo": "logos-rln-modules",
+        "rev": "b6776afe52e1e184c8f08f39a47f84529dad2fd0",
+        "type": "github"
+      },
+      "original": {
+        "dir": "logos-rln-module/logos_module",
+        "owner": "dlipicar",
+        "repo": "logos-rln-modules",
+        "rev": "b6776afe52e1e184c8f08f39a47f84529dad2fd0",
+        "type": "github"
+      }
+    },
     "logos-sdk-common": {
       "inputs": {
         "logos-lips": "logos-lips",
@@ -654,6 +813,33 @@
       "original": {
         "owner": "logos-co",
         "repo": "logos-sdk-cpp",
+        "type": "github"
+      }
+    },
+    "logos-sdk-cpp_2": {
+      "inputs": {
+        "logos-sdk-common": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "nixpkgs": [
+          "logos-sdk-cpp",
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796514358,
+        "narHash": "sha256-Cjkte0MqP35ULt9Ot7R5nN0KstLAp4VDMR8p/qS6cc8=",
+        "owner": "logos-co",
+        "repo": "logos-sdk-cpp",
+        "rev": "25e33c3eb0cb4cb97b3d798373dee7a791fa68ff",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-sdk-cpp",
+        "rev": "25e33c3eb0cb4cb97b3d798373dee7a791fa68ff",
         "type": "github"
       }
     },
@@ -714,6 +900,75 @@
       "original": {
         "owner": "logos-co",
         "repo": "logos-sdk-rust",
+        "type": "github"
+      }
+    },
+    "logos-sdk-rust_2": {
+      "inputs": {
+        "logos-sdk-common": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-nim": [
+          "lcn-node",
+          "logos-sdk-nim"
+        ],
+        "logosd-nim": [
+          "lcn-node",
+          "logosd-nim"
+        ],
+        "nixpkgs": [
+          "logos-sdk-rust",
+          "logos-sdk-common",
+          "nixpkgs"
+        ],
+        "rust-overlay": "rust-overlay_6"
+      },
+      "locked": {
+        "lastModified": 1796514459,
+        "narHash": "sha256-wkgRzf3QuRy1uZcjhjPMZv19C56lI94FJo6EOr+kR5o=",
+        "owner": "logos-co",
+        "repo": "logos-sdk-rust",
+        "rev": "d2d9560e07e66a01df5603074b41fe67db8ba013",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-sdk-rust",
+        "rev": "d2d9560e07e66a01df5603074b41fe67db8ba013",
+        "type": "github"
+      }
+    },
+    "logos-storage-mobile": {
+      "inputs": {
+        "logos-sdk-common": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-nim": [
+          "lcn-node",
+          "logos-sdk-nim"
+        ],
+        "nixpkgs": [
+          "logos-storage-mobile",
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "dir": "logos_module",
+        "lastModified": 1796516124,
+        "narHash": "sha256-cyROjPCiptikvIkDvVqVyXWUfuGshqPc9zec9zX7ppg=",
+        "owner": "dlipicar",
+        "repo": "logos-storage-nim",
+        "rev": "0f294a16256efaea2ad9e97015eb0efbba346fe1",
+        "type": "github"
+      },
+      "original": {
+        "dir": "logos_module",
+        "owner": "dlipicar",
+        "repo": "logos-storage-nim",
+        "rev": "0f294a16256efaea2ad9e97015eb0efbba346fe1",
         "type": "github"
       }
     },
@@ -885,6 +1140,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-windows_3": {
+      "locked": {
+        "lastModified": 1782723713,
+        "narHash": "sha256-oPXCU/SSUokcGaJREHibG1CBX3+s/W7orDWQOZDsEeQ=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "b5aa0fbd538984f6e3d201be0005b4463d8b09f8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "b5aa0fbd538984f6e3d201be0005b4463d8b09f8",
+        "type": "github"
+      }
+    },
     "nixpkgs_10": {
       "locked": {
         "lastModified": 1767313136,
@@ -930,6 +1201,54 @@
         "owner": "NixOS",
         "repo": "nixpkgs",
         "rev": "cd648d6ea62bc0ffba91e61fcfe5e33c1e2004b1",
+        "type": "github"
+      }
+    },
+    "nixpkgs_13": {
+      "locked": {
+        "lastModified": 1767313136,
+        "narHash": "sha256-16KkgfdYqjaeRGBaYsNrhPRRENs0qzkQVUooNHtoy2w=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "ac62194c3917d5f474c1a844b6fd6da2db95077d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-25.05",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_14": {
+      "locked": {
+        "lastModified": 1759036355,
+        "narHash": "sha256-0m27AKv6ka+q270dw48KflE0LwQYrO7Fm4/2//KCVWg=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e9f00bd893984bc8ce46c895c3bf7cac95331127",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_15": {
+      "locked": {
+        "lastModified": 1767313136,
+        "narHash": "sha256-16KkgfdYqjaeRGBaYsNrhPRRENs0qzkQVUooNHtoy2w=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "ac62194c3917d5f474c1a844b6fd6da2db95077d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-25.05",
+        "repo": "nixpkgs",
         "type": "github"
       }
     },
@@ -1061,14 +1380,75 @@
         "type": "github"
       }
     },
+    "openmetrics-mobile": {
+      "inputs": {
+        "logos-core-nim": [
+          "logos-core-nim"
+        ],
+        "logos-sdk-common": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-common-core": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-common-daemon": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-cpp": [
+          "logos-sdk-cpp"
+        ],
+        "logos-sdk-nim": [
+          "lcn-node",
+          "logos-sdk-nim"
+        ],
+        "logos-sdk-nim-core": [
+          "lcn-node",
+          "logos-sdk-nim"
+        ],
+        "logosd-nim": [
+          "lcn-node",
+          "logosd-nim"
+        ],
+        "nixpkgs": [
+          "openmetrics-mobile",
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "dir": "logos_module",
+        "lastModified": 1796517884,
+        "narHash": "sha256-/EF9ajCShhEPK4bE0/hrmQkTn2UXJP/PSlbxLOcjq84=",
+        "owner": "dlipicar",
+        "repo": "openmetrics-module",
+        "rev": "17ac4ffde988a30eaaeb58fac7997c2b5d5b7d1d",
+        "type": "github"
+      },
+      "original": {
+        "dir": "logos_module",
+        "owner": "dlipicar",
+        "repo": "openmetrics-module",
+        "rev": "17ac4ffde988a30eaaeb58fac7997c2b5d5b7d1d",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "lcn-node": "lcn-node",
         "logos-core-nim": "logos-core-nim_2",
+        "logos-delivery-mobile": "logos-delivery-mobile",
+        "logos-rln-mobile": "logos-rln-mobile",
+        "logos-sdk-cpp": "logos-sdk-cpp_2",
+        "logos-sdk-rust": "logos-sdk-rust_2",
+        "logos-storage-mobile": "logos-storage-mobile",
         "nixpkgs": [
           "lcn-node",
           "nixpkgs"
-        ]
+        ],
+        "openmetrics-mobile": "openmetrics-mobile"
       }
     },
     "rust-overlay": {
@@ -1165,6 +1545,51 @@
         "type": "github"
       }
     },
+    "rust-overlay_5": {
+      "inputs": {
+        "nixpkgs": [
+          "logos-rln-mobile",
+          "lez",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1791882738,
+        "narHash": "sha256-7KXUW3FKbZAstFiK09LJ1sUnPN2dO5RX9ROCZgGbeZw=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "3100cf6ff140fb298f09192de610f4037d3bab0f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "3100cf6ff140fb298f09192de610f4037d3bab0f",
+        "type": "github"
+      }
+    },
+    "rust-overlay_6": {
+      "inputs": {
+        "nixpkgs": [
+          "logos-sdk-rust",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1794518310,
+        "narHash": "sha256-NmwbbRaUf/AoY+NoJimXOdjlbkwl6+aDbe8nodaaZzY=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "8bbfc858c7b85f5e6ed6d6cc201ffcee1bb08a9b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "8bbfc858c7b85f5e6ed6d6cc201ffcee1bb08a9b",
+        "type": "github"
+      }
+    },
     "rust-rapidsnark": {
       "inputs": {
         "nixpkgs": "nixpkgs_3"
@@ -1206,6 +1631,25 @@
     "rust-rapidsnark_3": {
       "inputs": {
         "nixpkgs": "nixpkgs_10"
+      },
+      "locked": {
+        "lastModified": 1781090841,
+        "narHash": "sha256-A1wVkHRw3/xpV30JUgWxvfW5PgcyrxQxk7b4So5vXNs=",
+        "owner": "logos-blockchain",
+        "repo": "logos-blockchain-rust-rapidsnark",
+        "rev": "e91187f8ccb5bbfc7bb00dac88169112428da78f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-blockchain",
+        "repo": "logos-blockchain-rust-rapidsnark",
+        "rev": "e91187f8ccb5bbfc7bb00dac88169112428da78f",
+        "type": "github"
+      }
+    },
+    "rust-rapidsnark_4": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_15"
       },
       "locked": {
         "lastModified": 1781090841,
