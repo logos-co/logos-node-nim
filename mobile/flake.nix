@@ -96,19 +96,46 @@
             openmetrics-mobile
             ;
         };
+      demoIosFor =
+        system: dc:
+        if system == "aarch64-darwin" then
+          import ./nix/demo-ios.nix {
+            inherit
+              dc
+              logos-core-nim
+              logos-storage-mobile
+              logos-delivery-mobile
+              logos-rln-mobile
+              openmetrics-mobile
+              ;
+          }
+        else
+          {
+            packages = { };
+            apps = { };
+          };
     in
     {
       packages = lib.genAttrs systems (
         system:
         let
           dc = demoCommonFor system;
+          di = demoIosFor system dc;
         in
         (spikeFor system).packages
         // {
           demo-tools = dc.demoTools;
           demo-module-src = dc.demoModuleSrc;
         }
+        // di.packages
       );
-      apps = lib.genAttrs systems (system: (spikeFor system).apps);
+      apps = lib.genAttrs systems (
+        system:
+        let
+          dc = demoCommonFor system;
+          di = demoIosFor system dc;
+        in
+        (spikeFor system).apps // di.apps
+      );
     };
 }

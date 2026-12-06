@@ -143,7 +143,7 @@ proc allowRule(subject: LcnApSubject, scopes: openArray[LcnApScope]): LcnApRule 
     arm_lcn_Ap_allow: LcnApAllow(subject: subject, scopes: cset(scopes)),
   )
 
-proc storageValue(listenIp, extIp, bootstrap: string): seq[byte] =
+proc storageValue(listenIp, extIp, bootstrap, storeKind: string): seq[byte] =
   var netEntries = @[
     (cbor"listen_ip", cbor(listenIp)),
     (cbor"listen_port", cbor(0'u64)),
@@ -152,12 +152,13 @@ proc storageValue(listenIp, extIp, bootstrap: string): seq[byte] =
     netEntries.add (cbor"nat", cborMap((cbor"extip", cbor(extIp))))
   if bootstrap.len > 0:
     netEntries.add (cbor"bootstrap", cborArray(cbor(bootstrap)))
-  encodeCbor(
-    cborMap(
-      (cbor"network", cborMap(netEntries)),
-      (cbor"log", cborMap((cbor"level", cbor"info"))),
-    )
-  )
+  var entries = @[
+    (cbor"network", cborMap(netEntries)),
+    (cbor"log", cborMap((cbor"level", cbor"info"))),
+  ]
+  if storeKind.len > 0:
+    entries.add (cbor"store", cborMap((cbor"kind", cbor(storeKind))))
+  encodeCbor(cborMap(entries))
 
 proc deliveryValue(listenIp, peer: string): seq[byte] =
   var entries = @[
@@ -347,6 +348,7 @@ proc main() =
     metricsCddl = ""
     listenIp = "127.0.0.1"
     storageExtIp = ""
+    storageStoreKind = ""
     omPort = 0'u16
     androidTransport = false
     endpointDir = Opt.none(string)
@@ -372,6 +374,7 @@ proc main() =
     of "--metrics-cddl": metricsCddl = needVal(i, "--metrics-cddl")
     of "--listen-ip": listenIp = needVal(i, "--listen-ip")
     of "--storage-extip": storageExtIp = needVal(i, "--storage-extip")
+    of "--storage-store-kind": storageStoreKind = needVal(i, "--storage-store-kind")
     of "--openmetrics-port":
       try:
         omPort = uint16(parseInt(needVal(i, "--openmetrics-port")))
@@ -466,7 +469,7 @@ proc main() =
       "storage", "storage_module", storagePkg,
       storagePrimary,
       ascending(fetchRoot, metricsRoot),
-      storageValue(listenIp, storageExtIp, storageBootstrap),
+      storageValue(listenIp, storageExtIp, storageBootstrap, storageStoreKind),
     ),
     entry(
       "delivery", "delivery_module", deliveryPkg,
