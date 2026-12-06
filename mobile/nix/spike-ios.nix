@@ -3,8 +3,7 @@
 # - `spike-ios-kit`: what the app needs that Nix can build: spike_module's sources for a phone
 #   (`-d:spikeMobile`) with a nimble.paths naming the locked dependencies, the tables `lcn-common
 #   static-table` writes from each library's ld64 list (spike_module's kit list, the Rust SDK's
-#   meter_module.exports, the C++ template's greeter_module.exp), the host's C sources, and
-#   mobile_config.py.
+#   meter_module.exports, the C++ template's greeter_module.exp), and the host's C sources.
 # - the app `build-ios-spike [DIR]`: needs Xcode, which Nix does not pin (D31, I47). It runs the
 #   three SDKs' own iOS builds (core's build-ios-runtime, the Rust SDK's build-ios-meter-module,
 #   the C++ SDK's build-ios-template), builds spike_module and spike_mobile_host for the arm64
@@ -15,6 +14,7 @@
   pkgs,
   lib,
   i,
+  logos-core-nim,
   common,
   lcnCommon,
   deps,
@@ -30,7 +30,7 @@ let
   mobileAudit = common.packages.${system}.mobile-audit;
   rustRendered = i.logos-sdk-rust.packages.${system}.rendered;
   logosSdkCpp = i.logos-sdk-cpp.packages.${system}.logos-sdk-cpp;
-  buildIosRuntime = i.logos-core-nim.apps.${system}.build-ios-runtime.program;
+  buildIosRuntime = logos-core-nim.apps.${system}.build-ios-runtime.program;
   buildIosMeter = i.logos-sdk-rust.apps.${system}.build-ios-meter-module.program;
   buildIosTemplate = i.logos-sdk-cpp.apps.${system}.build-ios-template.program;
 
@@ -88,7 +88,6 @@ let
           | sort -u > $out/lists/runtime.exports
         cp ${../spike/spike_mobile_host.c} $out/c/spike_mobile_host.c
         cp ${../spike/spike_probe.h} $out/c/spike_probe.h
-        cp ${../spike/mobile_config.py} $out/c/mobile_config.py
       '';
 
   buildIosSpike = pkgs.writeShellApplication {
@@ -100,10 +99,10 @@ let
       pkgs.gnused
       pkgs.gnugrep
       pkgs.jq
-      pkgs.python3
     ];
     text = ''
       kit=${kit}
+      mobileConfig=${spikeLib}/bin/mobile-config
       buildRuntime=${buildIosRuntime}
       buildMeter=${buildIosMeter}
       buildTemplate=${buildIosTemplate}

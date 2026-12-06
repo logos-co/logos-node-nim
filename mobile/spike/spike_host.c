@@ -1,7 +1,9 @@
-/* spike_host (mobile plan M2.2, §5 steps 1-5 and 8): one program that links liblogos_runtime
- * and the module libraries as they are, registers each `direct_static` through the table
- * `lcn-common static-table` wrote from its linker list, and drives spike_module, the
- * orchestration instance, through `lcn_spike_run`. No dlopen, no dlsym.
+/* spike_host (mobile plan M2.2 + C1 stage 2, §5 steps 1-5 and 8): one program that links
+ * liblogos_runtime and the module libraries as they are, registers each `direct_static`
+ * through the table `lcn-common static-table` wrote from its linker list, and drives
+ * spike_module through `lcn_spike_run`. The library's built-in reference orchestrator
+ * (`builtin_orchestrator: true`, G954) is the orchestration instance and starts every module;
+ * spike_module only waits for `get_readiness` and calls them over routes. No dlopen, no dlsym.
  *
  *   spike_host CONFIG SYNC_DIR
  *
@@ -186,12 +188,12 @@ int main(int argc, char **argv) {
   snapshot("after start", 1);
 
   if (started && step("step 1", "wait-init", "60")) {
-    /* §5 step 1: every instance reaches running. */
+    /* §5 step 1: every instance reaches running (started by the built-in orchestrator). */
     int all = 1;
-    all &= step("step 1", "start", "storage_module storage");
-    all &= step("step 1", "start", "delivery_module delivery");
-    all &= step("step 1", "start", "rln_module rln");
-    all &= step("step 1", "start", "openmetrics_module openmetrics");
+    all &= step("step 1", "wait-ready", "storage_module storage");
+    all &= step("step 1", "wait-ready", "delivery_module delivery");
+    all &= step("step 1", "wait-ready", "rln_module rln");
+    all &= step("step 1", "wait-ready", "openmetrics_module openmetrics");
     snapshot("every instance running", 1);
     list_fds("every instance running");
     if (all) {

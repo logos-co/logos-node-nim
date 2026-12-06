@@ -5,11 +5,13 @@ inside one process, the way a phone app would (the mobile plan, M2). Nothing her
 lcn-node's packages, its default package, or its `nix flake check`. Nothing promises an API or
 a release, and no fix in a module library is made for it.
 
-It is a flake of its own. Its one input is lcn-node, by address. Every SDK, core, daemon and
-module package comes from lcn-node's own lock, so the two never disagree. A local branch is
-given only as `--override-input lcn-node git+file:///…?rev=…`, so no local path enters
-`flake.lock`. The Android SDK and NDK come from logos-sdk-common's `android` outputs alone
-(DECISIONS I46).
+It is a flake of its own. Its inputs are lcn-node and `logos-core-nim` (pinned to the C1
+revision carrying `builtin_orchestrator`, G954-G956), by address. Every SDK, daemon and desktop
+module package comes from lcn-node's lock, while the Runtime library and the config generators
+all come from that single `logos-core-nim` revision, so the generator and the library never
+disagree. A local branch is given only as `--override-input lcn-node git+file:///…?rev=…`, so
+no local path enters `flake.lock`. The Android SDK and NDK come from logos-sdk-common's
+`android` outputs alone (DECISIONS I46).
 
 ## M2.2, the early spike
 
@@ -25,9 +27,11 @@ them: storage, delivery, rln and openmetrics, at the tips lcn-node v0.5.0 locks.
 the table `lcn-common static-table` writes from that library's own linker list. The program
 loads and looks up nothing at run time: no `dlopen`, no `dlsym`.
 
-`spike_module` is a plain lcn-gen kit module with no contract. It is the configuration's
-orchestration instance, because a C host cannot register the reference orchestrator. It
-starts the other instances through Runtime Control, then makes the calls over routes.
+The app-config sets `builtin_orchestrator: true` (G954) with `orch` (`lcn_orchestrator`) as the
+orchestration instance and `"disabled"` restart overrides for `storage`, `delivery` and `rln`
+(G956). `spike_module` is a plain lcn-gen kit module with no contract; it never calls
+`start_module`, only waits for readiness through Runtime Control (`get_readiness`) and then
+makes the calls over routes.
 
 The program runs the plan's §5 steps 1-5 and 8:
 
@@ -72,7 +76,8 @@ build of liblogos_runtime, the two example libraries as their SDKs' phone builds
 and `spike_module` built with `-d:spikeMobile`. Each is registered `direct_static` through
 its `lcn-common static-table` table. The host runs:
 
-1. `spike_module` initializes, and starts `meter-1` and `greeter-1` to ready.
+1. The built-in orchestrator (`orch`) starts `spike`, `meter-1` and `greeter-1`; `spike_module`
+   initializes and waits for `meter-1` and `greeter-1` via `get_readiness` (no `start_module`).
 2. `meter.read` and `greeter.greet` over routes.
 
 Before `create`, after `start`, while running, after the steps and after `destroy` it prints
@@ -85,10 +90,11 @@ The app-config states `meter-1`'s and `greeter-1`'s primary contracts: the Runti
 route's candidates from the instances' records, so an instance with none is no candidate.
 `contract-root --commitment` gives each `logos.schema_commitment` from the contract's CDDL.
 
-Both phones also run the host once under a real policy (`authority.cbor`, `--authority ca`):
-the policy is `capability-authority`, and the Capability Authority that liblogos_runtime links
-decides every operation. `spike_module` starts it first, then the two instances. The policy
-(`mobile_config.py`) grants `spike` exactly what the run uses.
+Both phones also run the host once under a real policy (`authority.cbor`): the policy is
+`capability-authority`, and the Capability Authority that liblogos_runtime links decides every
+operation. The built-in orchestrator starts `ca` first, then `spike`, `meter-1` and `greeter-1`.
+The policy (`mobile_config.nim`) grants `orch` its `orchestratorNeeds` and `spike` only
+`get_readiness` and the two routes (no `start_module`, no `module-execution`).
 
 **Android** (x86_64 Linux with `/dev/kvm`). `spike-android-x86_64` is built with the NDK from
 logos-sdk-common's `android-ndk`. It holds the libraries, the two programs, the evidence and
@@ -136,7 +142,7 @@ env -u DEVELOPER_DIR nix run 'git+https://…/lcn-node?dir=mobile#build-ios-spik
 - `spike/`: the spike's sources:
   - `spike_module.nim`; `spike_steps_desktop.nim` and one file of calls per desktop module;
     `spike_examples.nim`, the phones' calls; `spike_common.nim`, `spike_docs.nim`;
-  - `spike_config.nim`, the desktop app-config; `mobile_config.py`, the phones';
+  - `spike_config.nim`, the desktop app-config; `mobile_config.nim`, the phones';
   - `peer_config.nim`, the second node's daemon config;
   - `contract_root.nim`, a contract's root and schema commitment;
   - `spike_probe.h`, the printouts; `spike_host.c`, the desktop host; `spike_mobile_host.c`,

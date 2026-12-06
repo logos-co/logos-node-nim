@@ -204,7 +204,7 @@ run() {
   activity_run files-base files-base.cbor f "$files"
 
   echo "== 4. a real policy: the Capability Authority decides (a plain program under adb shell)"
-  on_device 600 "cd $dest && mkdir -p ca && ./spike_mobile_host authority.cbor --authority ca" |
+  on_device 600 "cd $dest && mkdir -p ca && ./spike_mobile_host authority.cbor" |
     tee "$work/authority-host.txt"
 
   echo "== summary"

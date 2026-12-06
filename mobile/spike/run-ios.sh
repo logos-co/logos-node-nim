@@ -9,8 +9,7 @@
 #    the others' exports, what it links.
 # 5. A simulator of its own from the newest iOS runtime installed; the host runs in it
 #    (`simctl spawn`) twice: under allow-all (app.cbor), then under a real policy, the Capability
-#    Authority that liblogos_runtime links (authority.cbor, `--authority ca`); the simulator is
-#    deleted.
+#    Authority that liblogos_runtime links (authority.cbor); the simulator is deleted.
 #
 # Usage: build-ios-spike [DIR]   writes DIR/transcript.txt, the libraries and the host under DIR/app
 #                                (default build/spike-ios). Exits 0 when the host passed both times.
@@ -162,17 +161,17 @@ run() {
     echo "the simulator did not report booted within 300 s; running anyway"
   fi
   echo "contract roots: meter_module $(cat "$kit/roots/meter_module.hex"), greeter_module $(cat "$kit/roots/greeter_module.hex")"
-  python3 "$work/mobile_config.py" "$app/app.cbor" "$out/run" \
+  "$mobileConfig" "$app/app.cbor" "$out/run" \
     "$(cat "$kit/commitments/meter_module.hex")" "$(cat "$kit/commitments/greeter_module.hex")"
-  python3 "$work/mobile_config.py" "$app/authority.cbor" "$out/ca" \
+  "$mobileConfig" "$app/authority.cbor" "$out/ca" \
     "$(cat "$kit/commitments/meter_module.hex")" "$(cat "$kit/commitments/greeter_module.hex")" --authority
   rm -rf "$out/run" "$out/ca"
   mkdir -p "$out/run" "$out/ca"
   echo "-- spike_mobile_host app.cbor, in the simulator (policy allow-all)"
   "$xcrun" simctl spawn "$udid" "$app/spike_mobile_host" "$app/app.cbor" </dev/null || status=$?
   echo "spike_mobile_host exit $status"
-  echo "-- spike_mobile_host authority.cbor --authority ca, in the simulator (the Capability Authority decides)"
-  "$xcrun" simctl spawn "$udid" "$app/spike_mobile_host" "$app/authority.cbor" --authority ca </dev/null ||
+  echo "-- spike_mobile_host authority.cbor, in the simulator (the Capability Authority decides)"
+  "$xcrun" simctl spawn "$udid" "$app/spike_mobile_host" "$app/authority.cbor" </dev/null ||
     authority=$?
   echo "spike_mobile_host under the Capability Authority: exit $authority"
   if [ "$status" = 0 ] && [ "$authority" = 0 ] && [ "$isolation" = 1 ]; then echo "SPIKE_IOS_OK"; fi

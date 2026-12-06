@@ -23,6 +23,7 @@
   pkgs,
   lib,
   i,
+  logos-core-nim,
   common,
   lcnCommon,
   nimDerivation,
@@ -38,7 +39,7 @@ let
   androidSdk = cp.android-sdk;
   androidNdk = cp.android-ndk;
   mobileAudit = cp.mobile-audit;
-  runtime = i.logos-core-nim.packages.${system}.logos-runtime-android-x86_64;
+  runtime = logos-core-nim.packages.${system}.logos-runtime-android-x86_64;
   meter = i.logos-sdk-rust.packages.${system}.meter-module-android-x86_64;
   rustRendered = i.logos-sdk-rust.packages.${system}.rendered;
   greeter = i.logos-sdk-cpp.packages.${system}.template-android-x86_64;
@@ -214,20 +215,20 @@ let
       echo "contract roots: meter_module $(${spikeLib}/bin/contract-root ${meterCddl}), greeter_module $(${spikeLib}/bin/contract-root ${greeterCddl})"
       meterCommitment=$(${spikeLib}/bin/contract-root --commitment ${meterCddl})
       greeterCommitment=$(${spikeLib}/bin/contract-root --commitment ${greeterCddl})
-      python3 ${../spike/mobile_config.py} build/shell.cbor /data/local/tmp/lcn-m22/run \
+      ${spikeLib}/bin/mobile-config build/shell.cbor /data/local/tmp/lcn-m22/run \
         $meterCommitment $greeterCommitment
-      python3 ${../spike/mobile_config.py} build/app.cbor /data/user/0/${appId}/files/run \
+      ${spikeLib}/bin/mobile-config build/app.cbor /data/user/0/${appId}/files/run \
         $meterCommitment $greeterCommitment
       # The app's own process (G925): spike_module's route to meter_module over local transport,
       # first with the Runtime's own endpoint base (WORK/endpoints, which it makes 0700), then
       # with the framework's files directory itself as the base.
       files=/data/user/0/${appId}/files
-      python3 ${../spike/mobile_config.py} build/transport.cbor $files/t \
+      ${spikeLib}/bin/mobile-config build/transport.cbor $files/t \
         $meterCommitment $greeterCommitment --transport
-      python3 ${../spike/mobile_config.py} build/files-base.cbor $files/f \
+      ${spikeLib}/bin/mobile-config build/files-base.cbor $files/f \
         $meterCommitment $greeterCommitment --transport --endpoint-dir $files
       # A real policy instead of allow-all: the Capability Authority decides.
-      python3 ${../spike/mobile_config.py} build/authority.cbor /data/local/tmp/lcn-m22/ca \
+      ${spikeLib}/bin/mobile-config build/authority.cbor /data/local/tmp/lcn-m22/ca \
         $meterCommitment $greeterCommitment --authority
 
       echo "== m22-spike.apk (no code of its own, NativeActivity, debuggable)"

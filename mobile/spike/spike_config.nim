@@ -1,9 +1,11 @@
-## spike-config: writes the M2.2 spike's logos-core-nim.app-config.v1 (mobile plan §5 steps
-## 1-5): spike_module as the orchestration instance, and storage_module, delivery_module,
-## rln_module and openmetrics_module, each `direct_static` under its module name as the
-## binding (the tables `lcn-common static-table` writes), with their packages' contracts,
-## configuration declarations and provisioned values as lcn-node gives them
-## (src/nodelib.nim), except:
+## spike-config: writes the M2.2 + C1 spike's logos-core-nim.app-config.v1 (mobile plan §5
+## steps 1-5; C1 stage 2): the library's built-in reference orchestrator (`lcn_orchestrator`,
+## `builtin_orchestrator: true`, G954) as the orchestration instance `orch`, with `"disabled"`
+## restart overrides for `storage`, `delivery` and `rln` (G956); and `spike_module`,
+## `storage_module`, `delivery_module`, `rln_module` and `openmetrics_module`, each
+## `direct_static` under its module name as the binding (the tables `lcn-common static-table`
+## writes), with their packages' contracts, configuration declarations and provisioned values
+## as lcn-node gives them (src/nodelib.nim), except:
 ##
 ## - delivery: lcn-node's standalone value (no RLN, no discovery), with the peer's QUIC
 ##   address as its one static node;
@@ -24,6 +26,7 @@ import std/[algorithm, nativesockets, net, os]
 import results
 import logos_sdk_common/cbor
 import logos_sdk_common/iface/accept
+import logos_core/orchestration
 import logos_core/runtime/host_config_types
 from logos_core/permissions import HostAmbient, HostAmbientConstraints
 
@@ -163,7 +166,37 @@ proc main() =
       provisioned_configuration: Opt.some(value),
       state_assignment: Opt.some(instance),
     )
+  let disabled = LcnOrchestratorRestart(
+    kind: LcnOrchestratorRestartKind.Disabled,
+    arm_Disabled: LcnOrchestratorRestartARDisabledMap(),
+  )
+  let orchSettings = OrchestratorSettings(
+    defaults: Opt.some(@[
+      LcnOrchestratorDefault(module: "spike_module", instance: "spike"),
+      LcnOrchestratorDefault(module: "storage_module", instance: "storage"),
+      LcnOrchestratorDefault(module: "delivery_module", instance: "delivery"),
+      LcnOrchestratorDefault(module: "rln_module", instance: "rln"),
+      LcnOrchestratorDefault(module: "openmetrics_module", instance: "openmetrics"),
+    ]),
+    overrides: Opt.some(@[
+      LcnOrchestratorOverride(instance: "storage", restart: disabled),
+      LcnOrchestratorOverride(instance: "delivery", restart: disabled),
+      LcnOrchestratorOverride(instance: "rln", restart: disabled),
+    ]),
+  )
+  let orchDecl = orchestratorDeclaration().valueOr:
+    die("orchestratorDeclaration: " & error)
+  let orchValue = encodeSettings(orchSettings).valueOr:
+    die("encodeSettings: " & error)
   let modules = @[
+    LcnAppModule(
+      instance: "orch",
+      module: OrchestratorModule,
+      implementation: staticImpl(OrchestratorBinding),
+      configuration: Opt.some(orchDecl),
+      provisioned_configuration: Opt.some(orchValue),
+      state_assignment: Opt.some("orch"),
+    ),
     LcnAppModule(
       instance: "spike",
       module: "spike_module",
@@ -209,7 +242,8 @@ proc main() =
     policy: LcnAppPolicy(
       kind: LcnAppPolicyKind.Allow_all, arm_Allow_all: LcnAppPolicyARAllowAllMap()
     ),
-    orchestration: "spike",
+    orchestration: "orch",
+    builtin_orchestrator: Opt.some(true),
     modules: modules,
     permissions: Opt.some(LcnAppPermissions(initial: Opt.some(initial))),
   )

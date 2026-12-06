@@ -272,6 +272,37 @@
         "type": "github"
       }
     },
+    "logos-core-nim_2": {
+      "inputs": {
+        "logos-sdk-common": [
+          "lcn-node",
+          "logos-sdk-common"
+        ],
+        "logos-sdk-nim": [
+          "lcn-node",
+          "logos-sdk-nim"
+        ],
+        "nixpkgs": [
+          "logos-core-nim",
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796514998,
+        "narHash": "sha256-WHy7zbSz5QURR+iTGS3OPmRylQO7AAGDHgMpcKQIhIw=",
+        "owner": "logos-co",
+        "repo": "logos-core-nim",
+        "rev": "78857917050cd22cae1ec54ec1dc1f1ce50d89d7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-core-nim",
+        "rev": "78857917050cd22cae1ec54ec1dc1f1ce50d89d7",
+        "type": "github"
+      }
+    },
     "logos-delivery": {
       "inputs": {
         "logos-sdk-common": [
@@ -1033,6 +1064,7 @@
     "root": {
       "inputs": {
         "lcn-node": "lcn-node",
+        "logos-core-nim": "logos-core-nim_2",
         "nixpkgs": [
           "lcn-node",
           "nixpkgs"

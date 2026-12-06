@@ -9,7 +9,7 @@
 #   isolation evidence (G106: `nm` exports and undefined symbols, NEEDED libraries, BoringSSL),
 #   and one run (spike/run-desktop.sh) beside a second delivery node under logosd. Its output
 #   is the transcript; the build fails when a step does.
-{ system, lcn-node }:
+{ system, lcn-node, logos-core-nim }:
 let
   i = lcn-node.inputs;
   t = i.logos-sdk-nim.lib.forSystem system;
@@ -21,7 +21,7 @@ let
   common = i.logos-sdk-common;
   lcnCommon = common.packages.${system}.lcn-common;
   lcnGen = i.logos-sdk-nim.packages.${system}.lcn-gen;
-  liblogosRuntime = i.logos-core-nim.packages.${system}.liblogos-runtime;
+  liblogosRuntime = logos-core-nim.packages.${system}.liblogos-runtime;
   node = lcn-node.packages.${system};
   storage = node.storage-module;
   delivery = node.delivery-module;
@@ -33,16 +33,24 @@ let
   fetchCddl = "${common}/logos_sdk_common/contracts/lcn_storage_fetch.cddl";
   metricsCddl = "${common}/logos_sdk_common/contracts/lcn_metrics_source.cddl";
 
-  deps = i.logos-sdk-nim.lib.mkDeps {
-    inherit pkgs;
-    lockFile = "${i.logosd-nim}/nimble.lock";
-    hashesFile = "${i.logosd-nim}/nix/nimble-deps.json";
-    overrides = {
-      logos_sdk_common = common;
-      logos_sdk = i.logos-sdk-nim;
-      logos_core = i.logos-core-nim;
+  deps =
+    i.logos-sdk-nim.lib.mkDeps {
+      inherit pkgs;
+      lockFile = "${logos-core-nim}/nimble.lock";
+      hashesFile = "${logos-core-nim}/nix/nimble-deps.json";
+      overrides = {
+        logos_sdk_common = common;
+        logos_sdk = i.logos-sdk-nim;
+      };
+    }
+    // {
+      logos_core = {
+        name = "logos_core";
+        version = "0.5.2";
+        dirName = "logos_core-rev-${logos-core-nim.rev or "local"}";
+        src = logos-core-nim;
+      };
     };
-  };
   nimDerivation = t.mkNimDerivation { inherit nim deps; };
 
   # Each library's linker list as its own build has it (ld64's list, then GNU ld's), and the
@@ -135,6 +143,7 @@ let
         --app:lib --nimMainPrefix:liblogos_spike_module --nimcache:$TMPDIR/nc-spike \
         -o:build/liblogos_spike_module${dylib} spike_module.nim
       nim c $common --nimcache:$TMPDIR/nc-config -o:build/spike-config spike_config.nim
+      nim c $common --nimcache:$TMPDIR/nc-mobile-config -o:build/mobile-config mobile_config.nim
       nim c $common --nimcache:$TMPDIR/nc-root -o:build/contract-root contract_root.nim
       nim c $common --path:${i.logosd-nim} --path:${lcn-node}/src --nimcache:$TMPDIR/nc-peer \
         -o:build/peer-config peer_config.nim
@@ -144,6 +153,7 @@ let
       runHook preInstall
       install -Dm755 build/liblogos_spike_module${dylib} $out/lib/liblogos_spike_module${dylib}
       install -Dm755 build/spike-config $out/bin/spike-config
+      install -Dm755 build/mobile-config $out/bin/mobile-config
       install -Dm755 build/peer-config $out/bin/peer-config
       install -Dm755 build/contract-root $out/bin/contract-root
       install -Dm644 -t $out/share/spike gen/spike_module_kit.exports gen/spike_module_kit.map \
@@ -338,6 +348,7 @@ let
       pkgs
       lib
       i
+      logos-core-nim
       common
       lcnCommon
       nimDerivation

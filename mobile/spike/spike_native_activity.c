@@ -28,7 +28,7 @@
 #include <unistd.h>
 
 int spike_unix_probe(const char *base);
-int spike_mobile_host(const char *config_path, const char *endpoints, const char *authority);
+int spike_mobile_host(const char *config_path, const char *endpoints);
 
 static char files[512];
 static int started = 0;
@@ -83,7 +83,7 @@ static void *work(void *unused) {
   snprintf(path, sizeof path, "%s/%s", files, config);
   printf("-- spike_mobile_host %s%s%s\n", path, strcmp(base, "-") ? " --endpoints " : "",
          strcmp(base, "-") ? base : "");
-  int host = spike_mobile_host(path, strcmp(base, "-") ? base : NULL, NULL);
+  int host = spike_mobile_host(path, strcmp(base, "-") ? base : NULL);
   printf("LCN_HOST_EXIT=%d\n", host);
   fflush(stdout);
   snprintf(path, sizeof path, "%s/%s.done", files, name);

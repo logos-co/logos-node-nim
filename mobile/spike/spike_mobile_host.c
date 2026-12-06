@@ -1,28 +1,29 @@
-/* spike_mobile_host (mobile plan M2.2, the emulator and the simulator): the desktop spike's
- * shape on a phone, with the SDKs' example modules. One plain executable links
+/* spike_mobile_host (mobile plan M2.2 + C1 stage 2, the emulator and the simulator): the
+ * desktop spike's shape on a phone, with the SDKs' example modules. One plain executable links
  * liblogos_runtime (core's phone build), M1.8's Rust meter_module, M1.7's C++ greeter_module
  * and spike_module (`-d:spikeMobile`), registers each `direct_static` through the table
- * `lcn-common static-table` wrote from its linker list, and drives spike_module, the
- * orchestration instance, through `lcn_spike_run`. No dlopen, no dlsym.
+ * `lcn-common static-table` wrote from its linker list, and drives spike_module through
+ * `lcn_spike_run`. The library's built-in reference orchestrator (`builtin_orchestrator: true`,
+ * G954) is the orchestration instance and starts every module (including the Capability
+ * Authority when selected by the policy); spike_module never calls `start_module`. No dlopen,
+ * no dlsym.
  *
- *   spike_mobile_host CONFIG [--endpoints DIR] [--authority INSTANCE]
+ *   spike_mobile_host CONFIG [--endpoints DIR]
  *
  * --endpoints DIR: the configuration's endpoint base (runtime.endpoint_dir) when a routing rule
  * selects local transport; the host shows it, and the endpoint directories and sockets the
  * Runtime makes in it (each one's type, mode and owner), before create, after the steps and
- * after destroy. --authority INSTANCE: the configuration's policy is `capability-authority`
- * with that authority instance, which spike_module starts first (HOST-CONFIG.md, "Under
- * `capability-authority`").
+ * after destroy.
  *
- * Built with -DSPIKE_LIBRARY it is the function `spike_mobile_host(config, endpoints,
- * authority)` alone (NULL for an option not given), which the app's own process calls
- * (spike_native_activity.c).
+ * Built with -DSPIKE_LIBRARY it is the function `spike_mobile_host(config, endpoints)` alone
+ * (NULL for an option not given), which the app's own process calls (spike_native_activity.c).
  *
- * Steps: spike_module initializes; it starts meter-1 and greeter-1 through Runtime Control,
- * each to ready; it calls meter.read and greeter.greet over routes. Before create, after
- * start, once every instance is running, after the steps and after destroy it prints the
- * signal dispositions 1-31 (and whether they still equal those before create, G340), the
- * open descriptors and the threads, and the descriptor limit; the descriptors themselves
+ * Steps: the built-in orchestrator starts spike, meter-1 and greeter-1 (and ca first under a
+ * capability-authority policy); spike_module initializes, waits for meter-1 and greeter-1 via
+ * Runtime Control `get_readiness`, and calls meter.read and greeter.greet over routes. Before
+ * create, after start, once every instance is running, after the steps and after destroy it
+ * prints the signal dispositions 1-31 (and whether they still equal those before create, G340),
+ * the open descriptors and the threads, and the descriptor limit; the descriptors themselves
  * before create, while running and after destroy. Exit 0 when every step passed. */
 
 #define _GNU_SOURCE
@@ -75,7 +76,7 @@ static void list_endpoints(const char *when, const char *base) {
   closedir(d);
 }
 
-int spike_mobile_host(const char *config_path, const char *endpoints, const char *authority) {
+int spike_mobile_host(const char *config_path, const char *endpoints) {
   FILE *f = fopen(config_path, "rb");
   if (f == NULL) {
     printf("spike_mobile_host: cannot open %s\n", config_path);
@@ -115,13 +116,8 @@ int spike_mobile_host(const char *config_path, const char *endpoints, const char
 
   if (started && step("step 1", "wait-init", "60")) {
     int all = 1;
-    if (authority != NULL) {
-      char a[200];
-      snprintf(a, sizeof a, "logos_capability_authority %s", authority);
-      all &= step("step 1", "start", a);
-    }
-    all &= step("step 1", "start", "meter_module meter-1");
-    all &= step("step 1", "start", "greeter_module greeter-1");
+    all &= step("step 1", "wait-ready", "meter_module meter-1");
+    all &= step("step 1", "wait-ready", "greeter_module greeter-1");
     if (all) {
       snapshot("every instance running", 1);
       list_fds("every instance running");
@@ -149,22 +145,20 @@ int spike_mobile_host(const char *config_path, const char *endpoints, const char
 
 #ifndef SPIKE_LIBRARY
 int main(int argc, char **argv) {
-  const char *endpoints = NULL, *authority = NULL;
+  const char *endpoints = NULL;
   int i = 2;
   for (; i + 1 < argc; i += 2) {
     if (strcmp(argv[i], "--endpoints") == 0) {
       endpoints = argv[i + 1];
-    } else if (strcmp(argv[i], "--authority") == 0) {
-      authority = argv[i + 1];
     } else {
       break;
     }
   }
   if (argc < 2 || i != argc) {
-    fprintf(stderr, "usage: spike_mobile_host CONFIG [--endpoints DIR] [--authority INSTANCE]\n");
+    fprintf(stderr, "usage: spike_mobile_host CONFIG [--endpoints DIR]\n");
     return 2;
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
-  return spike_mobile_host(argv[1], endpoints, authority);
+  return spike_mobile_host(argv[1], endpoints);
 }
 #endif
