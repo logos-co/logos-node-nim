@@ -89,9 +89,10 @@ proc waitReady(module, instance: string): Result[string, string] =
       sleep(100)
   err(instance & " (" & module & ") not ready after 120 s, last " & last)
 
-proc runStep(step: string, args: seq[string]): Result[string, string] {.raises: [ValueError].} =
+proc runStep(step: string, rawArg: string): Result[string, string] {.raises: [ValueError].} =
   if step != "wait-init" and not ready.load:
     return err("demo_module is not initialized")
+  let args = rawArg.splitWhitespace()
   case step
   of "wait-init":
     if args.len != 1:
@@ -111,13 +112,15 @@ proc runStep(step: string, args: seq[string]): Result[string, string] {.raises: 
       return err("storage takes 0 arguments")
     storageRoundTrip(openIfNil(storage, storageRoute))
   of "storage-put-1m":
-    if args.len != 1:
+    let cidPath = rawArg.strip()
+    if cidPath.len == 0:
       return err("storage-put-1m takes 1 argument")
-    storagePut1m(openIfNil(storage, storageRoute), args[0])
+    storagePut1m(openIfNil(storage, storageRoute), cidPath)
   of "storage-verify-1m":
-    if args.len != 1:
+    let cidPath = rawArg.strip()
+    if cidPath.len == 0:
       return err("storage-verify-1m takes 1 argument")
-    storageVerify1m(openIfNil(storage, storageRoute), args[0])
+    storageVerify1m(openIfNil(storage, storageRoute), cidPath)
   of "storage-connect":
     if args.len != 2:
       return err("storage-connect takes 2 arguments")
@@ -180,7 +183,7 @@ proc lcnDemoRun(
   kitEnter()
   let r =
     try:
-      runStep($step, ($arg).splitWhitespace)
+      runStep($step, $arg)
     except ValueError as e:
       Result[string, string].err("bad argument: " & e.msg)
   let text = (if r.isOk: r.get else: r.error)

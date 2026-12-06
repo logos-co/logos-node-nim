@@ -134,18 +134,46 @@ with `DEVELOPER_DIR` unset.
 env -u DEVELOPER_DIR nix run 'git+https://…/lcn-node?dir=mobile#build-ios-spike' -- build/spike-ios
 ```
 
+## M2.7, the Android and iOS demo apps
+
+Both apps embed `liblogos_runtime` / `LogosRuntime.framework` and all five modules (`demo_module`, `storage_module`, `delivery_module`, `rln_module`, `openmetrics_module`) in one process (`direct_static`, registered via `lcn-common static-table`, zero `dlopen`/`dlsym`), configured by one shared Nim `app-config.v1` generator (`demo/demo_config.nim`, built against the same `logos-core-nim` revision as the Runtime): `builtin_orchestrator: true`, real Capability Authority policy (`logos_capability_authority`, not `allow-all`), and `"disabled"` restart overrides for `storage`, `delivery`, and `rln` (G956).
+
+Host rules enforced in `demo/demo_host.c` and the platform shells:
+- `stderr` redirected to the app's log directory before `logos_runtime_create`;
+- `SIGPIPE` set to `SIG_IGN` before `logos_runtime_create`;
+- soft `RLIMIT_NOFILE` raised on iOS before `logos_runtime_create`;
+- read-only `app-config.cbor` loaded from APK `assets/` (`AAssetManager`) on Android and `Bundle.main` on iOS (never a writable file);
+- at most one Runtime per process lifetime; on Android, `DemoService` (a Foreground Service with `foregroundServiceType="dataSync"`) owns the Runtime so it outlives `MainActivity`;
+- clean shutdown ends with `logos_runtime_request_shutdown` -> `logos_runtime_wait_for_shutdown` -> `logos_runtime_destroy` -> `_exit(0)` (never `exit()` or return from `main`);
+- iOS marks `<container>/Library/Application Support/lcn` with `isExcludedFromBackup = true` before `create`.
+
+**Android** (x86_64 Linux with `/dev/kvm`; pure pinned `logos-sdk-common` `android-sdk` — `aapt2`, `javac`, `d8`, `zipalign -f -P 16 4`, `apksigner`, no Gradle):
+- `demo-android-x86_64` and `demo-android-arm64` build & `mobile-audit` `liblogos_demo_module.so` (allowing `lcn_demo_run`), build `libdemo_jni.so` (0 `dlopen`/`dlsym`/`android_dlopen_ext`), check `G106` isolation across all 6 `.so` libraries, and pack/verify the APK.
+- `demo-android [DIR]` runs all §5 acceptance steps on the API 35 x86_64 KVM emulator beside a host `logosd` peer (`10.0.2.2`), keeping one Android local-transport route (`demo_module -> openmetrics_module`, G925), 60 s background/resume (including stopping the host peer while backgrounded), 10× clean `_exit(0)` shutdowns, and 10× `am force-stop` kill tests.
+
+```sh
+nix build 'git+https://…/lcn-node?dir=mobile#demo-android-x86_64'
+nix build 'git+https://…/lcn-node?dir=mobile#demo-android-arm64'
+nix run 'git+https://…/lcn-node?dir=mobile#demo-android' -- build/demo-android
+```
+
+**iOS** (arm64 Mac with Xcode, `DEVELOPER_DIR` unset):
+- `build-ios-demo [DIR]` builds all 6 audited libraries for both `iphoneos` (`arm64`) and `iphonesimulator` (`arm64`), checks `G106` isolation on both, builds `DemoApp.app` (`swiftc` + `clang`, `CODE_SIGNING_ALLOWED=NO`, zero `_dlopen`/`_dlsym`), embeds the 6 frameworks/dylibs and read-only `Bundle.main/app-config.cbor`, and runs all §5 acceptance steps on a throwaway simulator of the newest installed iOS runtime beside a host `logosd` peer (`127.0.0.1`), including 60 s background/resume + host stop while backgrounded, 10× clean `_exit(0)` shutdowns, and 10× `kill -9` kill tests.
+
+```sh
+env -u DEVELOPER_DIR nix run 'git+https://…/lcn-node?dir=mobile#build-ios-demo' -- build/demo-ios
+```
+
 ## Layout
 
 - `flake.nix`: the outputs.
-- `nix/spike.nix`: the desktop spike and what the phones share; `nix/spike-android.nix`,
-  `nix/spike-ios.nix`: the phones.
-- `spike/`: the spike's sources:
-  - `spike_module.nim`; `spike_steps_desktop.nim` and one file of calls per desktop module;
-    `spike_examples.nim`, the phones' calls; `spike_common.nim`, `spike_docs.nim`;
-  - `spike_config.nim`, the desktop app-config; `mobile_config.nim`, the phones';
-  - `peer_config.nim`, the second node's daemon config;
-  - `contract_root.nim`, a contract's root and schema commitment;
-  - `spike_probe.h`, the printouts; `spike_host.c`, the desktop host; `spike_mobile_host.c`,
-    the phones' host; `spike_unix_probe.c`, the unix-stream probe;
-    `spike_native_activity.c`, the Android activity's entry;
-  - `run-desktop.sh`, `run-android.sh`, `run-ios.sh`.
+- `nix/spike.nix`, `nix/spike-android.nix`, `nix/spike-ios.nix`: M2.2 spike.
+- `nix/demo-common.nix`, `nix/demo-android.nix`, `nix/demo-ios.nix`: M2.7 demo apps.
+- `spike/`: the M2.2 spike sources.
+- `demo/`: the M2.7 demo sources:
+  - `demo_module.nim`, `demo_common.nim`, `demo_docs.nim`, `demo_storage.nim`, `demo_delivery.nim`,
+    `demo_rln.nim`, `demo_openmetrics.nim`;
+  - `demo_config.nim`, `demo_peer_config.nim`, `gen_seed_file.py`;
+  - `demo_host.h`, `demo_host.c`;
+  - `android/` (`AndroidManifest.xml`, `jni/demo_jni.c`, `src/co/logos/m27demo/*.java`), `run-demo-android.sh`;
+  - `ios/` (`DemoApp.swift`, `DemoBridge.h`, `Info.plist`), `run-demo-ios.sh`.

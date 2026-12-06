@@ -10,7 +10,9 @@
 # Outputs:
 # - M2.2 + C1 Stage 2: `spike-desktop` (Linux, macOS), `spike-android-x86_64`, app `spike-android`
 #   (x86_64 Linux), app `build-ios-spike` (aarch64-darwin).
-# - M2.7 demo apps: `demo-tools` (Linux, macOS), plus Android APK & iOS Swift app targets.
+# - M2.7 demo apps: `demo-tools` & `demo-module-src` (Linux, macOS); `demo-android-{x86_64,arm64}`
+#   & app `demo-android` (x86_64 Linux); `demo-ios-kit`, `build-ios-demo` & app `build-ios-demo`
+#   (aarch64-darwin).
 {
   description = "lcn-node/mobile: Logos Core on Android and iOS (a demo, not a supported product)";
 
@@ -96,50 +98,67 @@
             openmetrics-mobile
             ;
         };
+      demoAndroidFor =
+        system: dc:
+        if system == "x86_64-linux" then
+          import ./nix/demo-android.nix {
+            inherit
+              dc
+              logos-core-nim
+              logos-storage-mobile
+              logos-delivery-mobile
+              logos-rln-mobile
+              openmetrics-mobile
+              ;
+          }
+        else
+          {
+            packages = { };
+            apps = { };
+          };
+      demoIosFor =
+        system: dc:
+        if system == "aarch64-darwin" then
+          import ./nix/demo-ios.nix {
+            inherit
+              dc
+              logos-core-nim
+              logos-storage-mobile
+              logos-delivery-mobile
+              logos-rln-mobile
+              openmetrics-mobile
+              ;
+          }
+        else
+          {
+            packages = { };
+            apps = { };
+          };
     in
     {
       packages = lib.genAttrs systems (
         system:
         let
           dc = demoCommonFor system;
-          demoAndroid = lib.optionalAttrs (system == "x86_64-linux") (
-            import ./nix/demo-android.nix {
-              inherit
-                dc
-                logos-core-nim
-                logos-storage-mobile
-                logos-delivery-mobile
-                logos-rln-mobile
-                openmetrics-mobile
-                ;
-            }
-          );
+          da = demoAndroidFor system dc;
+          di = demoIosFor system dc;
         in
         (spikeFor system).packages
         // {
           demo-tools = dc.demoTools;
           demo-module-src = dc.demoModuleSrc;
         }
-        // (demoAndroid.packages or { })
+        // da.packages
+        // di.packages
       );
       apps = lib.genAttrs systems (
         system:
         let
           dc = demoCommonFor system;
-          demoAndroid = lib.optionalAttrs (system == "x86_64-linux") (
-            import ./nix/demo-android.nix {
-              inherit
-                dc
-                logos-core-nim
-                logos-storage-mobile
-                logos-delivery-mobile
-                logos-rln-mobile
-                openmetrics-mobile
-                ;
-            }
-          );
+          da = demoAndroidFor system dc;
+          di = demoIosFor system dc;
         in
-        (spikeFor system).apps // (demoAndroid.apps or { })
+        (spikeFor system).apps // da.apps // di.apps
       );
     };
 }
