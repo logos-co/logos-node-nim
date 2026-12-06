@@ -103,10 +103,8 @@ proc storagePut1m*(h: RouteHandle, cidFile: string): Result[string, string] =
     let tmp = cidFile & ".tmp"
     writeFile(tmp, cid & "\n")
     moveFile(tmp, cidFile)
-  except OSError as e:
+  except Exception as e:
     return err("cannot save cid to " & cidFile & ": " & e.msg)
-  except IOError as e:
-    return err("cannot write cid to " & cidFile & ": " & e.msg)
   let ms = (getMonoTime() - t0).inMilliseconds
   ok("put 1 MiB as cid " & cid & " (saved to " & cidFile & ") in " & $ms & " ms")
 

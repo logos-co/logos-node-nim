@@ -102,13 +102,44 @@
         system:
         let
           dc = demoCommonFor system;
+          demoAndroid = lib.optionalAttrs (system == "x86_64-linux") (
+            import ./nix/demo-android.nix {
+              inherit
+                dc
+                logos-core-nim
+                logos-storage-mobile
+                logos-delivery-mobile
+                logos-rln-mobile
+                openmetrics-mobile
+                ;
+            }
+          );
         in
         (spikeFor system).packages
         // {
           demo-tools = dc.demoTools;
           demo-module-src = dc.demoModuleSrc;
         }
+        // (demoAndroid.packages or { })
       );
-      apps = lib.genAttrs systems (system: (spikeFor system).apps);
+      apps = lib.genAttrs systems (
+        system:
+        let
+          dc = demoCommonFor system;
+          demoAndroid = lib.optionalAttrs (system == "x86_64-linux") (
+            import ./nix/demo-android.nix {
+              inherit
+                dc
+                logos-core-nim
+                logos-storage-mobile
+                logos-delivery-mobile
+                logos-rln-mobile
+                openmetrics-mobile
+                ;
+            }
+          );
+        in
+        (spikeFor system).apps // (demoAndroid.apps or { })
+      );
     };
 }

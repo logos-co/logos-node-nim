@@ -76,7 +76,15 @@ proc waitReady(module, instance: string): Result[string, string] =
         why.add " " & st.failure.get
       if st.reason.isSome:
         why.add " " & st.reason.get
-      return err(instance & " (" & module & ") error:" & why)
+      # After a SIGKILL / unclean end, Core restores previously-ready instances as
+      # Error(host-terminated, "... without completing shutdown") until builtin_orchestrator
+      # executes recover_module on its first pass. Keep polling until recovery finishes.
+      if st.failure.isSome and st.failure.get == "host-terminated" and
+          st.reason.isSome and "without completing shutdown" in st.reason.get:
+        last = "Error(" & why.strip & ")"
+        sleep(100)
+      else:
+        return err(instance & " (" & module & ") error:" & why)
     else:
       sleep(100)
   err(instance & " (" & module & ") not ready after 120 s, last " & last)
