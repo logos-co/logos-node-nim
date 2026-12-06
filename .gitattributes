@@ -1,0 +1,4 @@
+# DemoApp.swift is compiled directly via swiftc without an Xcode project or SPM
+# manifest; hide it from Linguist so GitHub CodeQL Default Setup does not invoke
+# swift-autobuilder (which requires an Xcode/SPM project).
+mobile/demo/ios/*.swift linguist-detectable=false
