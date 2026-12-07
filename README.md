@@ -167,3 +167,5 @@ nix build .#checks.x86_64-linux.static-table --no-update-lock-file
 ```
 
 > **Hardware note:** On `x86_64-linux`, `blockchain_module` requires a CPU with the `adx` instruction set (`G116`).
+
+> **Mobile demo apps:** The Android APK, iOS Swift app, and desktop remote-node companions have moved to [`logos-co/logos-core-mobile-demo`](https://github.com/logos-co/logos-core-mobile-demo).
