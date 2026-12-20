@@ -61,12 +61,24 @@ const
   DevnetRlnIdentifier* =
     "6c6f676f732d6465766e65742d726c6e00000000000000000000000000000000"
 
-  TestnetRlnRegistryId* =
-    "logos:testnet:fd322d32a46ddf57eece9db8d68e9b722262d1f770760fca63b8cb9e7775b971"
+  ## Live `logos.test` (`logos-delivery-module` v0.4.2 `rln_presets.cpp`) LEZ v0.4.1 registries:
+  ##   relay: base58 GZFUHLEcsGeQFXHeKJGGGWXU1meq385vXGYqnQttW26P
+  ##   mix:   base58 3eZZ7jwyqZkv3y2x6sYXfbTkn2jkYMMNzEbgTmAWsNi8
+  TestnetRlnRelayRegistryId* =
+    "logos:testnet:e72240617cdefc92c4f7ec302bbc0127e74ea426ec5680fcea4ba3058071c834"
+  TestnetRlnMixRegistryId* =
+    "logos:testnet:2756ac22cb2497e09aed09b7a9ff73d433b70218c9d0226291a1650ac23ea185"
+  ## sha256("rln/logos-delivery/v0.0.1")
   TestnetRlnRelayId* =
-    "726c6e2f77616b752d726c6e2d72656c61792f76322e302e3000000000000000"
+    "5e269b6a19fce081f5808b13442dcbc3522197638dd38df5a28bc4e55236b977"
+  ## ASCII "mix-rln-spam-protection/v1" zero-padded to 32 bytes
   TestnetRlnMixId* =
     "6d69782d726c6e2d7370616d2d70726f74656374696f6e2f7631000000000000"
+  TestnetRlnMixMetadataTopic* = "/mix/1/metadata/proto"
+  TestnetRlnRelayEpochSec* = 600'u64
+  TestnetRlnRelayRateLimit* = 600'u64
+  TestnetRlnMixEpochSec* = 10'u64
+  TestnetRlnMixMaxEpochGap* = 3'u64
 
   TestnetBlockchainPort* = 3000'u16
   TestnetBlendPort* = 3400'u16
@@ -497,23 +509,46 @@ proc lezRlnConfigCbor*(logLevel = "info", network = npDevnet): seq[byte] =
     )
 
 proc rlnConfigCbor*(network = npDevnet): seq[byte] =
-  let regId =
-    case network
-    of npDevnet: DevnetRlnRegistryId
-    of npTestnet04: TestnetRlnRegistryId
-  encodeCbor(
-    cborMap(
-      (cbor"epoch_size_sec", cbor(10'u64)),
-      (cbor"max_epoch_gap", cbor(1'u64)),
-      (
-        cbor"registries",
-        cborArray(cborMap((cbor"registry_id", cbor(regId)))),
-      ),
-      (cbor"rate_limit", cbor(20'u64)),
-      (cbor"provision", cbor(false)),
-      (cbor"log", cborMap((cbor"level", cbor"info"))),
+  case network
+  of npDevnet:
+    encodeCbor(
+      cborMap(
+        (cbor"epoch_size_sec", cbor(10'u64)),
+        (cbor"max_epoch_gap", cbor(1'u64)),
+        (
+          cbor"registries",
+          cborArray(cborMap((cbor"registry_id", cbor(DevnetRlnRegistryId)))),
+        ),
+        (cbor"rate_limit", cbor(20'u64)),
+        (cbor"provision", cbor(false)),
+        (cbor"log", cborMap((cbor"level", cbor"info"))),
+      )
     )
-  )
+  of npTestnet04:
+    encodeCbor(
+      cborMap(
+        (cbor"epoch_size_sec", cbor(TestnetRlnRelayEpochSec)),
+        (cbor"max_epoch_gap", cbor(1'u64)),
+        (
+          cbor"registries",
+          cborArray(
+            cborMap(
+              (cbor"registry_id", cbor(TestnetRlnRelayRegistryId)),
+              (cbor"epoch_size_sec", cbor(TestnetRlnRelayEpochSec)),
+              (cbor"max_epoch_gap", cbor(1'u64)),
+            ),
+            cborMap(
+              (cbor"registry_id", cbor(TestnetRlnMixRegistryId)),
+              (cbor"epoch_size_sec", cbor(TestnetRlnMixEpochSec)),
+              (cbor"max_epoch_gap", cbor(TestnetRlnMixMaxEpochGap)),
+            ),
+          ),
+        ),
+        (cbor"rate_limit", cbor(TestnetRlnRelayRateLimit)),
+        (cbor"provision", cbor(false)),
+        (cbor"log", cborMap((cbor"level", cbor"info"))),
+      )
+    )
 
 proc membershipAllocConfigCbor*(logLevel = "info"): seq[byte] =
   encodeCbor(cborMap((cbor"log_level", cbor(logLevel))))
@@ -555,17 +590,17 @@ proc deliveryConfigCbor*(network = npDevnet): seq[byte] =
         (
           cbor"rln",
           cborMap(
-            (cbor"registry_id", cbor(TestnetRlnRegistryId)),
+            (cbor"registry_id", cbor(TestnetRlnRelayRegistryId)),
             (cbor"rln_identifier", cbor(TestnetRlnRelayId)),
-            (cbor"epoch_size_sec", cbor(10'u64)),
+            (cbor"epoch_size_sec", cbor(TestnetRlnRelayEpochSec)),
             (cbor"max_epoch_gap", cbor(1'u64)),
           ),
         ),
         (
           cbor"mix_rln",
           cborMap(
-            (cbor"registry_id", cbor(TestnetRlnRegistryId)),
-            (cbor"metadata_topic", cbor"/logos/1/mix-rln/proto"),
+            (cbor"registry_id", cbor(TestnetRlnMixRegistryId)),
+            (cbor"metadata_topic", cbor(TestnetRlnMixMetadataTopic)),
             (cbor"rln_identifier", cbor(TestnetRlnMixId)),
           ),
         ),

@@ -207,4 +207,33 @@ for (name, who) in consumers:
       "lcn.metrics_source of " & target & ": " & name,
     )
 echo "ok: lcn.metrics_source is openmetrics's on blockchain, storage and delivery"
+
+# [LR-C1] Testnet v0.4 RLN & Delivery config parity (matches logos-delivery-module v0.4.2 rln_presets.cpp).
+import logos_sdk_common/cbor/decode as cborDec
+proc mapField(v: CborValue, key: string): CborValue =
+  doAssert v.kind == ckMap
+  for e in v.entries:
+    if e.key.kind == ckText and e.key.text == key:
+      return e.value
+  raise newException(KeyError, "missing CBOR map key: " & key)
+
+let rlnTn = cborDec.decodeCbor(rlnConfigCbor(network = npTestnet04)).get()
+let delTn = cborDec.decodeCbor(deliveryConfigCbor(network = npTestnet04)).get()
+want(rlnTn.mapField("epoch_size_sec").uint == 600'u64, "testnet rln epoch_size_sec != 600")
+want(rlnTn.mapField("rate_limit").uint == 600'u64, "testnet rln rate_limit != 600")
+let rlnRegs = rlnTn.mapField("registries")
+want(rlnRegs.kind == ckArray and rlnRegs.items.len == 2, "testnet rln registries must list relay + mix")
+want(rlnRegs.items[0].mapField("registry_id").text == TestnetRlnRelayRegistryId, "testnet rln relay registry_id mismatch")
+want(rlnRegs.items[0].mapField("epoch_size_sec").uint == 600'u64, "testnet rln relay epoch_size_sec != 600")
+want(rlnRegs.items[1].mapField("registry_id").text == TestnetRlnMixRegistryId, "testnet rln mix registry_id mismatch")
+want(rlnRegs.items[1].mapField("epoch_size_sec").uint == 10'u64, "testnet rln mix epoch_size_sec != 10")
+want(rlnRegs.items[1].mapField("max_epoch_gap").uint == 3'u64, "testnet rln mix max_epoch_gap != 3")
+let delRln = delTn.mapField("rln")
+let delMix = delTn.mapField("mix_rln")
+want(delRln.mapField("registry_id").text == TestnetRlnRelayRegistryId, "testnet delivery rln registry_id mismatch")
+want(delRln.mapField("rln_identifier").text == TestnetRlnRelayId, "testnet delivery rln_identifier mismatch")
+want(delRln.mapField("epoch_size_sec").uint == 600'u64, "testnet delivery rln epoch_size_sec != 600")
+want(delMix.mapField("registry_id").text == TestnetRlnMixRegistryId, "testnet delivery mix_rln registry_id mismatch")
+want(delMix.mapField("metadata_topic").text == "/mix/1/metadata/proto", "testnet delivery mix_rln metadata_topic mismatch")
+echo "ok: testnet-0.4 RLN & Delivery config parity (relay + mix registries, epochs, rate_limit, metadata_topic)"
 echo "policy_check: PASS (", checks, " checks)"
