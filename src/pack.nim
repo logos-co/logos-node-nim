@@ -38,6 +38,10 @@ const
     "delivery",
     "blockchain",
     "openmetrics",
+    "chat",
+    "membership_allocation",
+    "lez_core",
+    "lez_indexer",
   ]
 
 proc envPath(name: string): string =
@@ -136,10 +140,19 @@ proc normalizeModuleKey(raw: string): string =
     "blockchain"
   of "openmetrics", "openmetrics_module", "logos.openmetrics":
     "openmetrics"
+  of "chat", "chat_module", "logos.chat":
+    "chat"
+  of "membership_allocation", "membership-allocation", "membership_allocation_module",
+      "logos.membership_allocation":
+    "membership_allocation"
+  of "lez_core", "lez-core", "logos.lez_core":
+    "lez_core"
+  of "lez_indexer", "lez-indexer", "lez_indexer_module", "logos.lez_indexer":
+    "lez_indexer"
   else:
     die(
       "unknown module '" & raw &
-        "' (expected all or csv of: lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics)"
+        "' (expected all or csv of: lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics, chat, membership_allocation, lez_core, lez_indexer)"
     )
 
 proc parseSelectedModules(spec: string): seq[string] =
@@ -164,7 +177,7 @@ proc runLcnPkg(lcnPkgBin: string, args: seq[string]) =
     die("lcn-pkg failed (exit " & $rc & "): " & lcnPkgBin & " " & args.join(" "))
 
 proc cmdPackAll(opts: seq[(string, string)]) =
-  ## Packages all 6 non-Storage Testnet v0.4 modules (or a `--modules` subset)
+  ## Packages all 10 non-Storage Logos Core modules (or a `--modules` subset)
   ## using `lcn-pkg pack` from `logos-core-nim`.
   let
     keyPath = getOpt(opts, "key")
@@ -272,6 +285,40 @@ proc cmdPackAll(opts: seq[(string, string)]) =
       writeBytesFile(
         cfgDefaultPath, openmetricsConfigCbor(TestnetMetricsPort, withTargets = false)
       )
+    of "chat":
+      let pkgDir = envPath("LCN_NODE_CHAT_MODULE")
+      pkgName = "logos.chat"
+      modName = ChatModule
+      binaryPath = libPath(pkgDir, "chat_module")
+      contractPath = pkgDir / "chat_module.lcnbd"
+      cfgDeclPath = pkgDir / "configuration-declaration.cbor"
+      cfgDefaultPath = tmpBase / "chat-default.cbor"
+      writeBytesFile(cfgDefaultPath, chatConfigCbor(logLevel))
+    of "membership_allocation":
+      let pkgDir = envPath("LCN_NODE_MEMBERSHIP_ALLOCATION_MODULE")
+      pkgName = "logos.membership_allocation"
+      modName = MembershipAllocationModule
+      binaryPath = libPath(pkgDir, "logos_membership_allocation_module")
+      contractPath = pkgDir / "membership_allocation_module.lcnbd"
+      cfgDeclPath = pkgDir / "configuration-declaration.cbor"
+      cfgDefaultPath = tmpBase / "membership_allocation-default.cbor"
+      writeBytesFile(cfgDefaultPath, membershipAllocationConfigCbor(logLevel))
+    of "lez_core":
+      let pkgDir = envPath("LCN_NODE_LEZ_CORE_MODULE")
+      pkgName = "logos.lez_core"
+      modName = LezCoreModule
+      binaryPath = libPath(pkgDir, "lez_core")
+      contractPath = pkgDir / "lez_core.lcnbd"
+      cfgDeclPath = ""
+      cfgDefaultPath = ""
+    of "lez_indexer":
+      let pkgDir = envPath("LCN_NODE_LEZ_INDEXER_MODULE")
+      pkgName = "logos.lez_indexer"
+      modName = LezIndexerModule
+      binaryPath = libPath(pkgDir, "logos_lez_indexer_module")
+      contractPath = pkgDir / "lez_indexer_module.lcnbd"
+      cfgDeclPath = ""
+      cfgDefaultPath = ""
     else:
       die("internal error: unhandled module " & key)
 
@@ -282,11 +329,13 @@ proc cmdPackAll(opts: seq[(string, string)]) =
       "--module:" & modName,
       "--binary:" & binaryPath,
       "--contract:" & contractPath,
-      "--config-decl:" & cfgDeclPath,
-      "--config-default:" & cfgDefaultPath,
       "--permission:host-ambient",
       "--reason:" & DefaultPackReason,
     ]
+    if cfgDeclPath.len > 0:
+      args.add("--config-decl:" & cfgDeclPath)
+      if cfgDefaultPath.len > 0:
+        args.add("--config-default:" & cfgDefaultPath)
     for imp in implementsPaths:
       args.add("--implements:" & imp)
     if platform.len > 0:

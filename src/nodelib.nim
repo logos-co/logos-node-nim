@@ -41,6 +41,10 @@ const
   BlockchainInstance* = "blockchain"
   OpenmetricsModule* = "openmetrics_module"
   OpenmetricsInstance* = "openmetrics"
+  ChatModule* = "chat_module"
+  MembershipAllocationModule* = "membership_allocation_module"
+  LezCoreModule* = "lez_core"
+  LezIndexerModule* = "lez_indexer_module"
   CliInstance* = "lcn_call"
 
   PolicyClassesFormat = "logos-core-nim.policy-classes.v1"
@@ -552,6 +556,28 @@ proc rlnConfigCbor*(network = npDevnet): seq[byte] =
 
 proc membershipAllocConfigCbor*(logLevel = "info"): seq[byte] =
   encodeCbor(cborMap((cbor"log_level", cbor(logLevel))))
+
+proc chatConfigCbor*(logLevel = "info"): seq[byte] =
+  let lvl =
+    case logLevel.strip.toLowerAscii
+    of "error", "warn", "info", "debug", "trace":
+      logLevel.strip.toLowerAscii
+    else:
+      "info"
+  encodeCbor(cborMap((cbor"log_level", cbor(lvl))))
+
+proc membershipAllocationConfigCbor*(logLevel = "info"): seq[byte] =
+  ## `membership_allocation_module_configuration.cddl` restricts `log_level` to
+  ## `"error" / "warn" / "info" / "debug"` (clamp `"trace"` -> `"debug"`).
+  let lvl =
+    case logLevel.strip.toLowerAscii
+    of "error", "warn", "info", "debug":
+      logLevel.strip.toLowerAscii
+    of "trace":
+      "debug"
+    else:
+      "info"
+  encodeCbor(cborMap((cbor"log_level", cbor(lvl))))
 
 proc deliveryConfigCbor*(network = npDevnet): seq[byte] =
   case network

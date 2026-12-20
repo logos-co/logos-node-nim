@@ -6,9 +6,11 @@
 #
 # Verifies:
 #   1. Dev SLH-DSA-SHA2-192s keygen (`lcn-pkg keygen`), one-command `pack-all` producing
-#      all 6 non-Storage Testnet v0.4 `.lgx` bundles (`logos.lez_rln`, `logos.rln`,
-#      `logos.membership_alloc`, `logos.delivery`, `logos.blockchain`, `logos.openmetrics`),
-#      plus `--stage-only` smoke test and `lcn-pkg verify` on every single `.lgx` archive!
+#      all 10 non-Storage Logos Core `.lgx` bundles (`logos.lez_rln`, `logos.rln`,
+#      `logos.membership_alloc`, `logos.delivery`, `logos.blockchain`, `logos.openmetrics`,
+#      `logos.chat`, `logos.membership_allocation`, `logos.lez_core`, `logos.lez_indexer`),
+#      plus `--stage-only` smoke tests (configured `openmetrics` and zero-config `lez_core`)
+#      and `lcn-pkg verify` on every single `.lgx` archive!
 #   2. Loopback Storage seeder (storage_module) serving uploaded .lgx archives and
 #      canonical catalogs built with `lcn-pkg catalog-from` over libp2p loopback.
 #   3. Node init with `--development` + development trust anchor (`logosctl trust`),
@@ -178,8 +180,8 @@ upload_to_seeder() {
 rm -rf "$WORK"
 mkdir -p "$PKG_DIR" "$STAGE_DIR"
 
-# --- 1. One-command `pack-all` (lcn-pkg pack) for all 6 Testnet v0.4 modules --
-step "1. Produce & verify all 6 Testnet v0.4 .lgx bundles via pack-all (lcn-pkg pack)"
+# --- 1. One-command `pack-all` (lcn-pkg pack) for all 10 non-Storage modules --
+step "1. Produce & verify all 10 non-Storage .lgx bundles via pack-all (lcn-pkg pack)"
 KEY_OUT=$("$LCN_PKG" keygen --out:"$WORK/dev.key")
 DEV_PUB=$(printf '%s\n' "$KEY_OUT" | sed -n 's/^public key: //p')
 [ "${#DEV_PUB}" -eq 96 ] || die "unexpected keygen output: $KEY_OUT"
@@ -193,9 +195,13 @@ cat >"$WORK/dev-trust.json" <<EOF
       "public_key": "$DEV_PUB",
       "packages": [
         "logos.blockchain",
+        "logos.chat",
         "logos.delivery",
+        "logos.lez_core",
+        "logos.lez_indexer",
         "logos.lez_rln",
         "logos.membership_alloc",
+        "logos.membership_allocation",
         "logos.openmetrics",
         "logos.rln"
       ]
@@ -204,11 +210,11 @@ cat >"$WORK/dev-trust.json" <<EOF
 }
 EOF
 
-# Pack all 6 non-Storage Testnet v0.4 modules in one command!
+# Pack all 10 non-Storage Logos Core modules in one command!
 "$PACK_ALL" --key "$WORK/dev.key" --kid dev --out "$PKG_DIR" --version 0.5.0
 
-# Verify every single one of the 6 .lgx bundles against dev-trust.json!
-for pkg in logos.lez_rln logos.rln logos.membership_alloc logos.delivery logos.blockchain logos.openmetrics; do
+# Verify every single one of the 10 .lgx bundles against dev-trust.json!
+for pkg in logos.lez_rln logos.rln logos.membership_alloc logos.delivery logos.blockchain logos.openmetrics logos.chat logos.membership_allocation logos.lez_core logos.lez_indexer; do
   lgx="$PKG_DIR/${pkg}-0.5.0.lgx"
   [ -f "$lgx" ] || die "pack-all did not produce $lgx"
   "$LCN_PKG" verify "$lgx" --trust:"$WORK/dev-trust.json" >/dev/null
@@ -216,11 +222,17 @@ for pkg in logos.lez_rln logos.rln logos.membership_alloc logos.delivery logos.b
   echo "  verified $pkg@0.5.0 ($sz bytes): $lgx"
 done
 
-# Also test --stage-only on a subset (--modules openmetrics) and pack logos.lez_rln@0.5.1 for live update!
-"$PACK_ALL" --stage-only "$STAGE_DIR" --version 0.5.0 --modules openmetrics >/dev/null
-[ -f "$STAGE_DIR/logos.openmetrics-0.5.0/manifest.cbor" ] || die "--stage-only missing manifest.cbor"
-[ -d "$STAGE_DIR/logos.openmetrics-0.5.0/variants" ] || die "--stage-only missing variants/"
-echo "  verified pack-all --stage-only produced manifest.cbor + variants/"
+# Also test --stage-only on a configured module (openmetrics) and zero-config module (lez_core),
+# and pack logos.lez_rln@0.5.1 for live update!
+"$PACK_ALL" --stage-only "$STAGE_DIR" --version 0.5.0 --modules openmetrics,lez_core >/dev/null
+[ -f "$STAGE_DIR/logos.openmetrics-0.5.0/manifest.cbor" ] || die "--stage-only missing openmetrics manifest.cbor"
+[ -d "$STAGE_DIR/logos.openmetrics-0.5.0/variants" ] || die "--stage-only missing openmetrics variants/"
+[ -f "$STAGE_DIR/logos.lez_core-0.5.0/manifest.cbor" ] || die "--stage-only missing lez_core manifest.cbor"
+[ -d "$STAGE_DIR/logos.lez_core-0.5.0/variants" ] || die "--stage-only missing lez_core variants/"
+if find "$STAGE_DIR/logos.lez_core-0.5.0/variants" -maxdepth 2 -type d -name config | grep -q .; then
+  die "--stage-only lez_core must NOT emit variants/*/config (zero-config module)"
+fi
+echo "  verified pack-all --stage-only produced manifest.cbor + variants/ (and zero config/ for lez_core)"
 
 "$PACK_ALL" --key "$WORK/dev.key" --kid dev --out "$PKG_DIR" --version 0.5.1 --modules lez_rln --log-level debug >/dev/null
 "$LCN_PKG" verify "$PKG_DIR/logos.lez_rln-0.5.1.lgx" --trust:"$WORK/dev-trust.json" >/dev/null
@@ -248,10 +260,12 @@ read -r LEZ050_CID LEZ050_LOC < <(upload_to_seeder "$PKG_DIR/logos.lez_rln-0.5.0
 read -r RLN050_CID RLN050_LOC < <(upload_to_seeder "$PKG_DIR/logos.rln-0.5.0.lgx")
 read -r MAC050_CID MAC050_LOC < <(upload_to_seeder "$PKG_DIR/logos.membership_alloc-0.5.0.lgx")
 read -r DEL050_CID DEL050_LOC < <(upload_to_seeder "$PKG_DIR/logos.delivery-0.5.0.lgx")
+read -r LZC050_CID LZC050_LOC < <(upload_to_seeder "$PKG_DIR/logos.lez_core-0.5.0.lgx")
 echo "  uploaded logos.lez_rln@0.5.0          cid=$LEZ050_CID"
 echo "  uploaded logos.rln@0.5.0              cid=$RLN050_CID"
 echo "  uploaded logos.membership_alloc@0.5.0 cid=$MAC050_CID"
 echo "  uploaded logos.delivery@0.5.0         cid=$DEL050_CID"
+echo "  uploaded logos.lez_core@0.5.0         cid=$LZC050_CID"
 
 CAT1_OUT=$("$LCN_PKG" catalog-from \
   --storage:main \
@@ -260,6 +274,7 @@ CAT1_OUT=$("$LCN_PKG" catalog-from \
   --entry:"$PKG_DIR/logos.rln-0.5.0.lgx=$RLN050_LOC" \
   --entry:"$PKG_DIR/logos.membership_alloc-0.5.0.lgx=$MAC050_LOC" \
   --entry:"$PKG_DIR/logos.delivery-0.5.0.lgx=$DEL050_LOC" \
+  --entry:"$PKG_DIR/logos.lez_core-0.5.0.lgx=$LZC050_LOC" \
   --out:"$PKG_DIR/catalog-v1.cbor")
 CAT1_DIGEST=$(printf '%s\n' "$CAT1_OUT" | sed -n 's/^digest: //p')
 [ "${#CAT1_DIGEST}" -eq 64 ] || die "unexpected catalog-from v1 output: $CAT1_OUT"
@@ -278,12 +293,12 @@ step "3. Init packaged node (dev trust anchor), cold start & D7 prerequisite-una
 
 nctl init --config "@$WORK/node-v1.cbor" --development >/dev/null
 nctl trust anchor add --kid dev --key "$DEV_PUB" --development \
-  logos.lez_rln logos.rln logos.membership_alloc logos.delivery >/dev/null
+  logos.lez_rln logos.rln logos.membership_alloc logos.delivery logos.lez_core >/dev/null
 
 TRUST_JSON=$(nctl --json trust show)
 [ "$(printf '%s' "$TRUST_JSON" | jq -r '.result.development')" = "true" ] ||
   die "expected development=true in trust show: $TRUST_JSON"
-echo "  trust initialized (development=true, dev anchor added for 4 packages)"
+echo "  trust initialized (development=true, dev anchor added for 5 packages)"
 
 NODE_RT_ID=$("$LCN_PACK" runtime-id --session-dir "$NODE")
 NODE_PID=$(start_daemon "$NODE" "$WORK/node-run1")
@@ -326,7 +341,8 @@ for _ in $(seq 1 150); do
   if printf '%s\n' "$cat_out" | grep -q "logos.lez_rln 0.5.0 (lgx)" &&
      printf '%s\n' "$cat_out" | grep -q "logos.rln 0.5.0 (lgx)" &&
      printf '%s\n' "$cat_out" | grep -q "logos.membership_alloc 0.5.0 (lgx)" &&
-     printf '%s\n' "$cat_out" | grep -q "logos.delivery 0.5.0 (lgx)"; then
+     printf '%s\n' "$cat_out" | grep -q "logos.delivery 0.5.0 (lgx)" &&
+     printf '%s\n' "$cat_out" | grep -q "logos.lez_core 0.5.0 (lgx)"; then
     cat_ok=1
     break
   fi
@@ -339,8 +355,8 @@ done
 }
 echo "  catalog v1 acquired over lcn.storage_fetch:"
 printf '%s\n' "$cat_out" | sed 's/^/    /'
-grep -q "the configured catalog is in use: sequence 1, 4 entries" "$WORK/node-run1.err" ||
-  die "expected configured catalog sequence 1 (4 entries) log line"
+grep -q "the configured catalog is in use: sequence 1, 5 entries" "$WORK/node-run1.err" ||
+  die "expected configured catalog sequence 1 (5 entries) log line"
 
 inst_err="$WORK/install-lez.err"
 t0=$(now_ms) rc=0
@@ -349,7 +365,7 @@ pkg_time "install logos.lez_rln 0.5.0 --progress" "$t0" "$rc"
 [ "$rc" -eq 0 ] || die "package install logos.lez_rln 0.5.0 exited $rc: $inst_out $(cat "$inst_err")"
 echo "  $inst_out"
 grep -q "^progress: " "$inst_err" || die "expected progress lines during package install"
-for pkg in logos.rln logos.membership_alloc logos.delivery; do
+for pkg in logos.rln logos.membership_alloc logos.delivery logos.lez_core; do
   t0=$(now_ms) rc=0
   inst_out=$(nctl --text package install "$pkg" 0.5.0 2>&1) || rc=$?
   pkg_time "install $pkg 0.5.0" "$t0" "$rc"
@@ -360,7 +376,7 @@ done
 pkg_ls=$(nctl --text package list)
 echo "  package list:"
 printf '%s\n' "$pkg_ls" | sed 's/^/    /'
-for want in "logos.delivery 0.5.0" "logos.lez_rln 0.5.0" "logos.membership_alloc 0.5.0" "logos.rln 0.5.0"; do
+for want in "logos.delivery 0.5.0" "logos.lez_core 0.5.0" "logos.lez_rln 0.5.0" "logos.membership_alloc 0.5.0" "logos.rln 0.5.0"; do
   printf '%s\n' "$pkg_ls" | grep -qx "$want" || die "missing '$want' in package list"
 done
 
@@ -380,7 +396,7 @@ WS1=$(nctl --json call lez_rln_module wallet_status --instance lez_rln)
 echo "  verified lez_rln summary (logos.lez_rln@0.5.0 + signer) & live wallet_status OK"
 
 # --- 5. Runtime module create --package (D1 form (b) + Option 2 auto-grants) --
-step "5. Runtime 'logosctl module create --package' (rln, membership_alloc, delivery)"
+step "5. Runtime 'logosctl module create --package' (rln, membership_alloc, delivery, lez_core)"
 RLN_CR=$(nctl --json module create rln_module --package logos.rln@0.5.0 --request-key n6b-rln-1)
 [ "$(printf '%s' "$RLN_CR" | jq -r .status)" = "ok" ] || die "create rln_module failed: $RLN_CR"
 RLN_INST=$(printf '%s' "$RLN_CR" | jq -r '.result.instance')
@@ -414,6 +430,17 @@ done
 DPEER=$(nctl --json call delivery_module node_info field=peer-id --instance "$DEL_INST" | jq -r '.result.value // empty')
 [ -n "$DPEER" ] || die "dynamic delivery_module peer-id empty"
 echo "  dynamic delivery_module ($DEL_INST) created, started & called via Option 2 auto-grants (peer=$DPEER)"
+
+# [CW-C2] Zero-config packaged `lez_core`: exercises PM install + [SPEC LOADER §3] single-file
+# stageArtifact() + dlopen of liblez_core + liblez_lp_bridge + libcore_ffi (`LC-F2`) with zero network calls!
+LZC_CR=$(nctl --json module create lez_core --package logos.lez_core@0.5.0 --state lez_core_state --request-key n6b-lez-core-1)
+[ "$(printf '%s' "$LZC_CR" | jq -r .status)" = "ok" ] || die "create lez_core failed: $LZC_CR"
+LZC_INST=$(printf '%s' "$LZC_CR" | jq -r '.result.instance')
+nctl module start lez_core --instance "$LZC_INST" >/dev/null
+wait_state "$NODE" "$LZC_INST" ready 60 "$WORK/node-run1.err"
+LZC_WS=$(nctl --json call lez_core wallet_status --instance "$LZC_INST")
+[ "$(printf '%s' "$LZC_WS" | jq -r .status)" = "ok" ] || die "dynamic lez_core wallet_status failed: $LZC_WS"
+echo "  dynamic lez_core ($LZC_INST) created, started & wallet_status OK (zero-config .lgx + LC-F2 dlopen)"
 
 # --- 6. Restart persistence (item 18 / TF-44) --------------------------------
 step "6. Restart persistence (item 18 / TF-44): clean stop, restart, fresh handoffs, pin replay"
@@ -458,6 +485,7 @@ CAT2_OUT=$("$LCN_PKG" catalog-from \
   --entry:"$PKG_DIR/logos.rln-0.5.0.lgx=$RLN050_LOC" \
   --entry:"$PKG_DIR/logos.membership_alloc-0.5.0.lgx=$MAC050_LOC" \
   --entry:"$PKG_DIR/logos.delivery-0.5.0.lgx=$DEL050_LOC" \
+  --entry:"$PKG_DIR/logos.lez_core-0.5.0.lgx=$LZC050_LOC" \
   --out:"$PKG_DIR/catalog-v2.cbor")
 CAT2_DIGEST=$(printf '%s\n' "$CAT2_OUT" | sed -n 's/^digest: //p')
 [ "${#CAT2_DIGEST}" -eq 64 ] || die "unexpected catalog-from v2 output: $CAT2_OUT"
@@ -529,27 +557,32 @@ nctl module retire "$MAC_INST" >/dev/null
 nctl module stop delivery_module --instance "$DEL_INST" >/dev/null
 wait_state "$NODE" "$DEL_INST" unloaded 60 "$WORK/node-run3.err"
 nctl module retire "$DEL_INST" >/dev/null
+nctl module stop lez_core --instance "$LZC_INST" >/dev/null
+wait_state "$NODE" "$LZC_INST" unloaded 60 "$WORK/node-run3.err"
+nctl module retire "$LZC_INST" >/dev/null
 
 # Clear runtime package pins for the retired instances (G979 / G1038) before package remove.
 nctl clear-package-pin rln_module >/dev/null
 nctl clear-package-pin membership_allocation_client_module >/dev/null
 nctl clear-package-pin delivery_module >/dev/null
+nctl clear-package-pin lez_core >/dev/null
 
 nctl --text package remove logos.rln 0.5.0 --progress 2>"$WORK/rm.err" | sed 's/^/  /'
 grep -q "progress: removing" "$WORK/rm.err" || die "expected progress: removing"
 nctl --text package remove logos.membership_alloc 0.5.0 | sed 's/^/  /'
 nctl --text package remove logos.delivery 0.5.0 | sed 's/^/  /'
+nctl --text package remove logos.lez_core 0.5.0 | sed 's/^/  /'
 # No revocation on retirement (G728): the daemon keeps a retired instance's Option 2
 # auto-grants and logs no revocation. The daemon logs its "package auto-grant:" lines
 # at info, which these logs carry, as run 1's issuing lines show.
-for inst in "$RLN_INST" "$MAC_INST" "$DEL_INST"; do
+for inst in "$RLN_INST" "$MAC_INST" "$DEL_INST" "$LZC_INST"; do
   grep -q "package auto-grant: issued publish-event grant .* to $inst\$" "$WORK/node-run1.err" ||
     die "expected run 1's auto-grant issue line for $inst"
 done
 if grep "package auto-grant: revoked grant" "$WORK/node-run3.err"; then
   die "a retirement revoked an Option 2 auto-grant (G728: no revocation on retirement)"
 fi
-echo "  retire with no revocation on retirement verified for $RLN_INST, $MAC_INST, and $DEL_INST"
+echo "  retire with no revocation on retirement verified for $RLN_INST, $MAC_INST, $DEL_INST, and $LZC_INST"
 pkg_after=$(nctl --json package list | jq -r '.result.packages[] | "\(.identity.package) \(.identity.version)"')
 [ "$pkg_after" = "logos.lez_rln 0.5.1" ] || die "unexpected package list after update+remove: '$pkg_after'"
 echo "  package list after update & remove: $pkg_after"

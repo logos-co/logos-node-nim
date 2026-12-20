@@ -80,6 +80,36 @@
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logosd-nim.follows = "logosd-nim";
     };
+    logos-chat = {
+      url = "github:dlipicar/logos-chat-module/logos-core-nim";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-rust.follows = "logos-sdk-rust";
+    };
+    logos-membership-allocation = {
+      url = "github:dlipicar/logos-membership-allocation-module/logos-core-module?dir=logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
+      inputs.logos-sdk-rust.follows = "logos-sdk-rust";
+    };
+    logos-lez-core = {
+      url = "github:dlipicar/logos-execution-zone-module/logos-core-module?dir=logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-cpp.follows = "logos-sdk-cpp";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
+    };
+    logos-lez-indexer = {
+      url = "github:dlipicar/lez-indexer-module/logos-core-module?dir=logos_module";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-cpp.follows = "logos-sdk-cpp";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
+      inputs.logos-core-nim.follows = "logos-core-nim";
+      inputs.logosd-nim.follows = "logosd-nim";
+      inputs.logos-sdk-rust.follows = "logos-sdk-rust";
+    };
   };
 
   outputs =
@@ -99,6 +129,10 @@
       logos-delivery,
       logos-blockchain,
       logos-openmetrics,
+      logos-chat,
+      logos-membership-allocation,
+      logos-lez-core,
+      logos-lez-indexer,
     }:
     let
       lib = nixpkgs.lib;
@@ -161,6 +195,34 @@
         (oneSdk "logos-sdk-cpp" logos-sdk-cpp "logos-openmetrics" logos-openmetrics)
         (oneSdk "logos-core-nim" logos-core-nim "logos-openmetrics" logos-openmetrics)
         (oneSdk "logosd-nim" logosd-nim "logos-openmetrics" logos-openmetrics)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-chat" logos-chat)
+        (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-chat" logos-chat)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-membership-allocation"
+          logos-membership-allocation
+        )
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-membership-allocation"
+          logos-membership-allocation
+        )
+        (oneSdk "logos-core-nim" logos-core-nim "logos-membership-allocation"
+          logos-membership-allocation
+        )
+        (oneSdk "logosd-nim" logosd-nim "logos-membership-allocation"
+          logos-membership-allocation
+        )
+        (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-membership-allocation"
+          logos-membership-allocation
+        )
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-lez-core" logos-lez-core)
+        (oneSdk "logos-sdk-cpp" logos-sdk-cpp "logos-lez-core" logos-lez-core)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-lez-core" logos-lez-core)
+        (oneSdk "logos-core-nim" logos-core-nim "logos-lez-core" logos-lez-core)
+        (oneSdk "logosd-nim" logosd-nim "logos-lez-core" logos-lez-core)
+        (oneSdk "logos-sdk-common" logos-sdk-common "logos-lez-indexer" logos-lez-indexer)
+        (oneSdk "logos-sdk-cpp" logos-sdk-cpp "logos-lez-indexer" logos-lez-indexer)
+        (oneSdk "logos-sdk-nim" logos-sdk-nim "logos-lez-indexer" logos-lez-indexer)
+        (oneSdk "logos-core-nim" logos-core-nim "logos-lez-indexer" logos-lez-indexer)
+        (oneSdk "logosd-nim" logosd-nim "logos-lez-indexer" logos-lez-indexer)
+        (oneSdk "logos-sdk-rust" logos-sdk-rust "logos-lez-indexer" logos-lez-indexer)
       ];
 
       packagesBySystem = forAllSystems (
@@ -179,6 +241,10 @@
             logos-delivery
             logos-blockchain
             logos-openmetrics
+            logos-chat
+            logos-membership-allocation
+            logos-lez-core
+            logos-lez-indexer
             ;
         }
       );
@@ -216,7 +282,7 @@
           pack-all = {
             type = "app";
             program = "${p.pack-all}/bin/pack-all";
-            meta.description = "Package all 6 non-Storage Testnet v0.4 modules into signed .lgx archives";
+            meta.description = "Package all 10 non-Storage Logos Core modules into signed .lgx archives";
           };
         }
       );

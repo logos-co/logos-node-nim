@@ -90,15 +90,15 @@ An upgrade that fails (a module that does not start, an interrupted launcher) ca
 
 Path-only changes under equal bytes are re-applied cleanly offline with `daemon config set`.
 
-## One-Command Testnet v0.4 Package Producer (`#pack-all`)
+## One-Command Logos Core Package Producer (`#pack-all`)
 
-Produce signed `.lgx` bundles for all 6 non-Storage Testnet v0.4 modules (`logos.lez_rln`, `logos.rln`, `logos.membership_alloc`, `logos.delivery`, `logos.blockchain`, `logos.openmetrics`) in a single command backed by `lcn-pkg pack` from `logos-core-nim`:
+Produce signed `.lgx` bundles for all 10 non-Storage Logos Core modules (`logos.lez_rln`, `logos.rln`, `logos.membership_alloc`, `logos.delivery`, `logos.blockchain`, `logos.openmetrics`, `logos.chat`, `logos.membership_allocation`, `logos.lez_core`, `logos.lez_indexer`) in a single command backed by `lcn-pkg pack` from `logos-core-nim`:
 
 ```bash
 # 1. Generate a signing key
 nix run github:logos-co/logos-node-nim#lcn-pkg -- keygen --out:./dev.key
 
-# 2. Pack and sign all 6 non-Storage Testnet v0.4 modules
+# 2. Pack and sign all 10 non-Storage Logos Core modules
 nix run github:logos-co/logos-node-nim#pack-all -- \
   --key ./dev.key \
   --kid dev \
@@ -112,17 +112,17 @@ nix run github:logos-co/logos-node-nim#pack-all -- \
 
 # Or select a subset of modules
 nix run github:logos-co/logos-node-nim#pack-all -- \
-  --key ./dev.key --kid dev --out ./pkgs --modules delivery,blockchain,openmetrics
+  --key ./dev.key --kid dev --out ./pkgs --modules delivery,blockchain,openmetrics,chat,lez_core
 ```
 
 ## Packaged Node Flow (`N-6b`: `pack-all` + `lcn-pkg catalog-from` + Loopback Storage + `logos_package_manager`)
 
 `lcn-node` exports the packaging tools (`pack-all`, `lcn-pkg`, `lcn-pack`, and `logosd` with its bundled companion `liblogos_package_manager` library) and a reproducible end-to-end packaged-node check (`checks.<system>.e2e-packaged`):
 
-1. **One-command `.lgx` producer (`pack-all` + `lcn-pkg`):** Generates a fresh SLH-DSA-SHA2-192s signing key (`lcn-pkg keygen`), packs all 6 Testnet v0.4 modules with `pack-all` (backed by `lcn-pkg pack`), verifies `--stage-only`, and runs `lcn-pkg verify` on every produced `.lgx` archive.
+1. **One-command `.lgx` producer (`pack-all` + `lcn-pkg`):** Generates a fresh SLH-DSA-SHA2-192s signing key (`lcn-pkg keygen`), packs all 10 non-Storage Logos Core modules with `pack-all` (backed by `lcn-pkg pack`), verifies `--stage-only` (configured `openmetrics` and zero-config `lez_core`), and runs `lcn-pkg verify` on every produced `.lgx` archive.
 2. **2-node loopback Storage seeder + `lcn-pkg catalog-from`:** Runs a loopback `storage_module` seeder instance, uploads the signed `.lgx` archives, builds canonical catalogs directly from the `.lgx` archives and Storage locators via `lcn-pkg catalog-from`, and bootstraps the node's static `storage` instance to the seeder's SPR over real libp2p loopback `lcn.storage_fetch`.
 3. **Cold start & `D7` auto-recovery:** Initializes the node with `--development` and a development trust anchor (`logosctl trust anchor add --development`), verifies `package_manager` starts without blocking on `storage`, confirms configured package-backed `lez_rln` starts in `unloaded` / `requested` / `prerequisite-unavailable` before install, and verifies automatic recovery to `ready` once installed.
-4. **Runtime `module create --package` (`D1` form `(b)` + Option 2 auto-grants):** Dynamically creates, starts, and calls `rln_module`, `membership_allocation_client_module`, and `delivery_module` with zero operator policy rules and no daemon restart.
+4. **Runtime `module create --package` (`D1` form `(b)` + Option 2 auto-grants):** Dynamically creates, starts, and calls `rln_module`, `membership_allocation_client_module`, `delivery_module`, and zero-config `lez_core` with zero operator policy rules and no daemon restart.
 5. **Restart persistence (`TF-44`):** Clean W3-S `daemon stop --wait`, restart, PM kept catalog, fresh handoffs, preserved module state, and pin-store replay (`module create rln_module` without `--package`).
 6. **Live update, `RUN-0997`, removal & `state_transfers`:** Publishes catalog sequence 2 via `lcn-pkg catalog-from` with `logos.lez_rln@0.5.1`, runs `logosctl package update --to 0.5.1`, confirms the running `0.5.0` instance stays untouched (`RUN-0997`), retires dynamic instances (no revocation on retirement: their Option 2 auto-grants stay, G728) and removes their packages, and upgrades via replacement instance `lez_rln_v2` (`0.5.1`) with `state_transfers`.
 7. **Release-flavour check:** Initializes a second production session (`development: false`) with the same `--development` anchor and confirms `logosctl package install` cleanly refuses the dev-signed package (`signature-verification-failed`).
@@ -130,13 +130,13 @@ nix run github:logos-co/logos-node-nim#pack-all -- \
 ## Flake Packages & Apps
 
 - `packages.<system>.default` / `lcn-node` — 7-module devnet & Testnet v0.4 launcher (`apps.<system>.default`)
-- `packages.<system>.pack-all` — one-command Testnet v0.4 `.lgx` package producer (`apps.<system>.pack-all`)
+- `packages.<system>.pack-all` — one-command `.lgx` package producer for all 10 non-Storage Logos Core modules (`apps.<system>.pack-all`)
 - `packages.<system>.lcn-keygen` — devnet blockchain keystore generator
 - `packages.<system>.lcn-pack` — `.lgx` staging & packaged-node daemon-config helper (`apps.<system>.lcn-pack`)
 - `packages.<system>.lcn-pkg` — `lcn-pkg` LGX package producer & verification CLI (`apps.<system>.lcn-pkg`)
 - `packages.<system>.logosd` — `logosd` daemon (includes companion `liblcn_call` and `liblogos_package_manager`)
 - `packages.<system>.logosctl` — `logosctl` daemon CLI (`apps.<system>.logosctl`)
-- `packages.<system>.logos-module-host`, `logos-remote`, and all 7 module packages (`storage-module`, `lez-rln-module`, `rln-module`, `membership-allocation-client-module`, `delivery-module`, `blockchain-module`, `openmetrics-module`)
+- `packages.<system>.logos-module-host`, `logos-remote`, and all 11 module packages (`storage-module`, `lez-rln-module`, `rln-module`, `membership-allocation-client-module`, `delivery-module`, `blockchain-module`, `openmetrics-module`, `chat-module`, `membership-allocation-module`, `lez-core-module`, `lez-indexer-module`)
 
 ## Checks
 

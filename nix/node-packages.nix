@@ -11,6 +11,10 @@
   logos-delivery,
   logos-blockchain,
   logos-openmetrics,
+  logos-chat,
+  logos-membership-allocation,
+  logos-lez-core,
+  logos-lez-indexer,
 }:
 let
   t = logos-sdk-nim.lib.forSystem system;
@@ -42,6 +46,11 @@ let
   delivery-module = logos-delivery.packages.${system}.delivery-module;
   blockchain-module = logos-blockchain.packages.${system}.blockchain-module;
   openmetrics-module = logos-openmetrics.packages.${system}.openmetrics-module;
+  chat-module = logos-chat.packages.${system}.chat_module;
+  membership-allocation-module =
+    logos-membership-allocation.packages.${system}.membership-allocation-module;
+  lez-core-module = logos-lez-core.packages.${system}.lez-core;
+  lez-indexer-module = logos-lez-indexer.packages.${system}.lez-indexer-module;
 
   blockchainDeployment = "${logos-blockchain}/logos_module/fixtures/standalone-deployment-flat.yaml";
   blockchainStandaloneCfg = "${logos-blockchain}/nodes/node/standalone-node-config.yaml";
@@ -111,6 +120,10 @@ let
         --set LCN_NODE_DELIVERY_MODULE ${delivery-module} \
         --set LCN_NODE_BLOCKCHAIN_MODULE ${blockchain-module} \
         --set LCN_NODE_OPENMETRICS_MODULE ${openmetrics-module} \
+        --set LCN_NODE_CHAT_MODULE ${chat-module} \
+        --set LCN_NODE_MEMBERSHIP_ALLOCATION_MODULE ${membership-allocation-module} \
+        --set LCN_NODE_LEZ_CORE_MODULE ${lez-core-module} \
+        --set LCN_NODE_LEZ_INDEXER_MODULE ${lez-indexer-module} \
         --set LCN_NODE_STORAGE_FETCH_CDDL ${storageFetchCddl} \
         --set LCN_NODE_METRICS_SOURCE_CDDL ${metricsSourceCddl}
     '';
@@ -118,7 +131,7 @@ let
 
   pack-all = pkgs.writeShellApplication {
     name = "pack-all";
-    meta.description = "Package all 6 non-Storage Testnet v0.4 modules into signed .lgx archives";
+    meta.description = "Package all 10 non-Storage Logos Core modules into signed .lgx archives";
     text = ''
       exec "${lcn-pack}/bin/lcn-pack" pack-all "$@"
     '';
@@ -181,5 +194,9 @@ in
     delivery-module
     blockchain-module
     openmetrics-module
+    chat-module
+    membership-allocation-module
+    lez-core-module
+    lez-indexer-module
     ;
 }
