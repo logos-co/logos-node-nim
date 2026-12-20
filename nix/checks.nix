@@ -22,6 +22,10 @@ let
     cp "${logosd}/libexec/logos-core/logos-module-host" "$TMPDIR/host/logos-module-host"
     chmod 0755 "$TMPDIR/host/logos-module-host"
     export LCN_NODE_MODULE_HOST="$TMPDIR/host/logos-module-host"
+  ''
+  + lib.optionalString (!isLinux) ''
+    # On macOS, nixpkgs' pkgs.procps ships only `watch`; append /usr/bin for `pgrep`.
+    export PATH="$PATH:/usr/bin"
   '';
 in
 {
@@ -44,12 +48,13 @@ in
       ''
         set -euo pipefail
         ${sandboxHostSetup}
-        # [G58] Short path under /tmp/lcn so unix socket sun_path stays well under 79 bytes.
-        rm -rf /tmp/lcn/e2e
-        mkdir -p /tmp/lcn/e2e
+        # [G58] Unique short path under /tmp so unix socket sun_path stays well under 79 bytes
+        # and concurrent/multi-user macOS Nix builders (_nixbld*) never collide on /tmp/lcn.
+        LCN_E2E_DIR=$(mktemp -d /tmp/lcn-e2e-XXXXXX)
+        trap 'rm -rf "$LCN_E2E_DIR"' EXIT
         export LCN_NODE_PKG="${lcn-node}"
         export LCN_NODE_BIN="${lcn-node}/bin/lcn-node"
-        export LCN_E2E_DIR="/tmp/lcn/e2e"
+        export LCN_E2E_DIR
         bash "${../tests/e2e_full_node.sh}" 2>&1 | tee "$out"
       '';
 
@@ -74,10 +79,13 @@ in
       ''
         set -euo pipefail
         ${sandboxHostSetup}
-        # [G58] Short path under /tmp/lcn so /tmp/lcn/lc/dN/session stays well under 79 bytes.
-        rm -rf /tmp/lcn/lc
+        # [G58] Unique short path under /tmp so $LCN_CHECK_DIR/dN/session stays well under 79 bytes
+        # and concurrent/multi-user macOS Nix builders (_nixbld*) never collide on /tmp/lcn.
+        # launcher_check.sh requires $LCN_CHECK_DIR not to exist beforehand.
+        LCN_CHECK_BASE=$(mktemp -d /tmp/lcn-lc-XXXXXX)
+        trap 'rm -rf "$LCN_CHECK_BASE"' EXIT
         export LCN_NODE_PKG="${lcn-node}"
-        export LCN_CHECK_DIR="/tmp/lcn/lc"
+        export LCN_CHECK_DIR="$LCN_CHECK_BASE/lc"
         bash "${../tests/launcher_check.sh}" 2>&1 | tee "$out"
       '';
 
@@ -113,15 +121,16 @@ in
       ''
         set -euo pipefail
         ${sandboxHostSetup}
-        # [G58] Short path under /tmp/lcn so unix socket sun_path stays well under 79 bytes.
-        rm -rf /tmp/lcn/pkg
-        mkdir -p /tmp/lcn/pkg
+        # [G58] Unique short path under /tmp so unix socket sun_path stays well under 79 bytes
+        # and concurrent/multi-user macOS Nix builders (_nixbld*) never collide on /tmp/lcn.
+        LCN_PKG_E2E_DIR=$(mktemp -d /tmp/lcn-pkg-XXXXXX)
+        trap 'rm -rf "$LCN_PKG_E2E_DIR"' EXIT
         export LCN_LOGOSD_BIN="${logosd}/bin/logosd"
         export LCN_LOGOSCTL_BIN="${logosctl}/bin/logosctl"
         export LCN_PKG_BIN="${lcn-pkg}/bin/lcn-pkg"
         export LCN_PACK_BIN="${lcn-pack}/bin/lcn-pack"
         export LCN_PACK_ALL_BIN="${pack-all}/bin/pack-all"
-        export LCN_PKG_E2E_DIR="/tmp/lcn/pkg"
+        export LCN_PKG_E2E_DIR
         bash "${../tests/e2e_packaged_node.sh}" 2>&1 | tee "$out"
       '';
 }

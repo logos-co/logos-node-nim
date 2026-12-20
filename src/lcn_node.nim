@@ -1181,7 +1181,15 @@ proc commandOf(pid: int): string =
     except CatchableError:
       ""
   else:
-    await(spawnChild(@["/bin/ps", "-ww", "-o", "command=", "-p", $pid]), 10_000).output.strip
+    # Use non-setuid /usr/bin/pgrep rather than setuid /bin/ps so this also works
+    # inside macOS's Nix build sandbox (where setuid exec fails with EPERM).
+    let prefix = $pid & " "
+    let o = await(spawnChild(@["/usr/bin/pgrep", "-lf", "."]), 10_000)
+    for l in o.output.splitLines:
+      let t = l.strip
+      if t.startsWith(prefix):
+        return t[prefix.len .. ^1].strip
+    ""
 
 proc hostsOf(pid: Pid): seq[(int, string)] =
   if pid <= 0:
@@ -1202,13 +1210,12 @@ proc hostsOf(pid: Pid): seq[(int, string)] =
     except CatchableError:
       discard
   else:
-    let o = await(spawnChild(@["/bin/ps", "-axww", "-o", "pid=,command="]), 10_000)
+    let o = await(spawnChild(@["/usr/bin/pgrep", "-fx", line]), 10_000)
     for l in o.output.splitLines:
       let t = l.strip
-      let sp = t.find(' ')
-      if sp > 0 and t[sp + 1 .. ^1].strip == line:
+      if t.len > 0:
         try:
-          result.add((parseInt(t[0 ..< sp]), line))
+          result.add((parseInt(t), line))
         except ValueError:
           discard
 

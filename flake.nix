@@ -2,30 +2,30 @@
   description = "lcn-node: one-command 7-module Logos Core node (Storage, LEZ RLN, RLN, Membership Alloc, Delivery, Blockchain, OpenMetrics) under logosd";
 
   inputs = {
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/406404b2442c601f495c6908839e8cdb61cf2ad0";
     logos-sdk-nim = {
-      url = "github:logos-co/logos-sdk-nim";
+      url = "github:logos-co/logos-sdk-nim/37bd4824371479a70c773d6f338c8cb62cb48574";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     logos-core-nim = {
-      url = "github:logos-co/logos-core-nim/v0.5.2";
+      url = "github:logos-co/logos-core-nim/76962c383d7555be708ea2fc34e9b285145c024d";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
     logosd-nim = {
-      url = "github:logos-co/logosd-nim";
+      url = "github:logos-co/logosd-nim/404e590af35dd81240d55c31a39b5ac7fb710257";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logos-core-nim.follows = "logos-core-nim";
     };
     logos-sdk-rust = {
-      url = "github:logos-co/logos-sdk-rust";
+      url = "github:logos-co/logos-sdk-rust/ef620a72f06394bb8e961db572b609a9fa9bfc70";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logosd-nim.follows = "logosd-nim";
     };
     logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp";
+      url = "github:logos-co/logos-sdk-cpp/9815b4cb79b9e48bc1650904af02189e06463c4b";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     nixpkgs.follows = "logos-sdk-common/nixpkgs";
@@ -76,10 +76,7 @@
       url = "github:dlipicar/openmetrics-module/logos-core-module?dir=logos_module";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-cpp.follows = "logos-sdk-cpp";
-      inputs.logos-sdk-common-core.follows = "logos-sdk-common";
-      inputs.logos-sdk-nim-core.follows = "logos-sdk-nim";
       inputs.logos-core-nim.follows = "logos-core-nim";
-      inputs.logos-sdk-common-daemon.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logosd-nim.follows = "logosd-nim";
     };

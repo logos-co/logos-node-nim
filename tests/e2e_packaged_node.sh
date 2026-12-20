@@ -495,8 +495,16 @@ done
 echo "  catalog v2 active:"
 printf '%s\n' "$cat2_out" | sed 's/^/    /'
 
+# [G1038 / logosd v0.7.0] Guard: package update refuses to remove a held version unless
+# --even-if-held is passed; then verify RUN-0997 with --even-if-held.
+rc_held=0
+nctl --text package update logos.lez_rln 0.5.0 --to 0.5.1 2>"$WORK/upd-held.err" || rc_held=$?
+[ "$rc_held" -ne 0 ] && grep -q "held: logos.lez_rln 0.5.0" "$WORK/upd-held.err" ||
+  die "expected held-package refusal for logos.lez_rln 0.5.0 (rc=$rc_held): $(cat "$WORK/upd-held.err")"
+echo "  held-package guard verified: refused update of held logos.lez_rln 0.5.0 without --even-if-held"
+
 t0=$(now_ms) rc=0
-upd_out=$(nctl --text package update logos.lez_rln 0.5.0 --to 0.5.1 --progress 2>"$WORK/upd.err") || rc=$?
+upd_out=$(nctl --text package update logos.lez_rln 0.5.0 --to 0.5.1 --even-if-held --progress 2>"$WORK/upd.err") || rc=$?
 pkg_time "update logos.lez_rln 0.5.0 --to 0.5.1 --progress" "$t0" "$rc"
 [ "$rc" -eq 0 ] || die "package update logos.lez_rln exited $rc: $upd_out $(cat "$WORK/upd.err")"
 echo "  $upd_out"
@@ -521,6 +529,11 @@ nctl module retire "$MAC_INST" >/dev/null
 nctl module stop delivery_module --instance "$DEL_INST" >/dev/null
 wait_state "$NODE" "$DEL_INST" unloaded 60 "$WORK/node-run3.err"
 nctl module retire "$DEL_INST" >/dev/null
+
+# Clear runtime package pins for the retired instances (G979 / G1038) before package remove.
+nctl clear-package-pin rln_module >/dev/null
+nctl clear-package-pin membership_allocation_client_module >/dev/null
+nctl clear-package-pin delivery_module >/dev/null
 
 nctl --text package remove logos.rln 0.5.0 --progress 2>"$WORK/rm.err" | sed 's/^/  /'
 grep -q "progress: removing" "$WORK/rm.err" || die "expected progress: removing"
