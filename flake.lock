@@ -127,11 +127,11 @@
         "rust-rapidsnark": "rust-rapidsnark"
       },
       "locked": {
-        "lastModified": 1797732885,
-        "narHash": "sha256-jsFC7l83smCwl+UmhkjWxuJCkfiWgfGn+xDhF0znKHg=",
+        "lastModified": 1797766555,
+        "narHash": "sha256-DLxlKSTh3+yCcAOEtCa+WkopNS3bm88Fe6EReWTzYqk=",
         "owner": "dlipicar",
         "repo": "logos-blockchain",
-        "rev": "26761acdd43e67b2edb8b6d0225c51b63aca66ec",
+        "rev": "34c41dc75b012c2114bcd413738dc4ac6e229b7a",
         "type": "github"
       },
       "original": {
@@ -243,11 +243,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797730592,
-        "narHash": "sha256-CSAbUaTo8x0Hq6FyY/34EPPBf0k9boi6Tt5GLSxI2gg=",
+        "lastModified": 1797768269,
+        "narHash": "sha256-sHEiinLKd11HeSUugSisgCaymjywngaLmKVNh+KqmlU=",
         "owner": "dlipicar",
         "repo": "logos-delivery",
-        "rev": "6d2e8a6cec68502f2df5b927c79b1f5b9d1053a2",
+        "rev": "4e15978d388a42910e12cb862e9c58b5983e5ae4",
         "type": "github"
       },
       "original": {
@@ -615,11 +615,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797730588,
-        "narHash": "sha256-u3o77Wirwwh8zgkWY8oiB1CoDxlRiSGzZDmcoxxBpw4=",
+        "lastModified": 1797769164,
+        "narHash": "sha256-/BAF6U4Ehv54I3bV/yVt4WpRQPluou+/8gdvxpxeHXc=",
         "owner": "dlipicar",
         "repo": "logos-storage-nim",
-        "rev": "ab3ff092d6fa3d61a3fb32eed9b673b55089c4c4",
+        "rev": "f1845448e447e5e831f1644d5085d5f949cf0d41",
         "type": "github"
       },
       "original": {
