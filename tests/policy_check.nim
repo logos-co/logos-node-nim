@@ -223,6 +223,17 @@ for (name, who) in consumers:
     )
 echo "ok: lcn.storage_fetch of storage is the operator's CLI's alone"
 
+# Storage publishes the interface's event. Without its rule nobody gets the event, and
+# nothing reports an error.
+for (name, who) in consumers:
+  want(
+    allowed(
+      who, request(cfg.storageFetch, [PaActionKind.Publish_event], StorageInstance)
+    ) == (name == StorageInstance),
+    "lcn.storage_fetch of storage: publish-event: " & name,
+  )
+echo "ok: storage alone may publish the events of lcn.storage_fetch"
+
 # [LR-C1] Testnet v0.4 RLN & Delivery config parity (matches logos-delivery-module v0.4.2 rln_presets.cpp).
 import logos_sdk_common/cbor/decode as cborDec
 proc mapField(v: CborValue, key: string): CborValue =
