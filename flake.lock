@@ -237,11 +237,11 @@
         "rust-rapidsnark": "rust-rapidsnark"
       },
       "locked": {
-        "lastModified": 1797766555,
-        "narHash": "sha256-DLxlKSTh3+yCcAOEtCa+WkopNS3bm88Fe6EReWTzYqk=",
+        "lastModified": 1798179042,
+        "narHash": "sha256-96zmvszLTCopdVygNGImTTqx7nfcmCRaWbpy0RZ1cQU=",
         "owner": "dlipicar",
         "repo": "logos-blockchain",
-        "rev": "34c41dc75b012c2114bcd413738dc4ac6e229b7a",
+        "rev": "ce7d73b36d420c11ce717d2af712dbbfefff238f",
         "type": "github"
       },
       "original": {
@@ -366,11 +366,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797730599,
-        "narHash": "sha256-onQKvnbH7iTLBdjC1Mb2R59vhpkvZ/8GrqHhPWFtJvg=",
+        "lastModified": 1798179032,
+        "narHash": "sha256-1M0uaD/Za++FfwEFe0Aqbv2iLWIVB5nC7547pzDblT0=",
         "owner": "dlipicar",
         "repo": "logos-chat-module",
-        "rev": "c02f8c90d7cc9bf588d7de0ed64883e08e0109a5",
+        "rev": "92a754b4804e48154ddf0db6c5d1e278daa02e55",
         "type": "github"
       },
       "original": {
@@ -395,17 +395,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797651962,
-        "narHash": "sha256-tc2oYSHGchP2PZFXL5xUowmSLsJ9uKDDJQiilHwuBE0=",
+        "lastModified": 1798144976,
+        "narHash": "sha256-TY4f1PCA1qhQEcmanFarZDHNXIP8EikwAlfgBDftIOU=",
         "owner": "logos-co",
         "repo": "logos-core-nim",
-        "rev": "76962c383d7555be708ea2fc34e9b285145c024d",
+        "rev": "f1f4a70028a7437799f957b1b5720422062f7bb6",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-core-nim",
-        "rev": "76962c383d7555be708ea2fc34e9b285145c024d",
+        "rev": "f1f4a70028a7437799f957b1b5720422062f7bb6",
         "type": "github"
       }
     },
@@ -425,11 +425,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797768269,
-        "narHash": "sha256-sHEiinLKd11HeSUugSisgCaymjywngaLmKVNh+KqmlU=",
+        "lastModified": 1798116638,
+        "narHash": "sha256-ABTodrzr8lOJP3CZPl2rbDEGljGciR7cjG4BubZVHEs=",
         "owner": "dlipicar",
         "repo": "logos-delivery",
-        "rev": "4e15978d388a42910e12cb862e9c58b5983e5ae4",
+        "rev": "82d69b339889cafebfa95f708f829582a0f12f9d",
         "type": "github"
       },
       "original": {
@@ -466,11 +466,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797788861,
-        "narHash": "sha256-PEMuwinti4daQsaHdD0i9KxCX3V50unpLCAZsh/VHnQ=",
+        "lastModified": 1798178230,
+        "narHash": "sha256-qWmR6vGbU7snly8miqjqXTHQjC6p4s8liag1EXG6ywY=",
         "owner": "dlipicar",
         "repo": "logos-execution-zone-module",
-        "rev": "8561cacac7acc340db1959e1b730f644082a34ea",
+        "rev": "d9a94b1e2e054298cb8d4c1df2916f923b638b16",
         "type": "github"
       },
       "original": {
@@ -511,11 +511,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797785347,
-        "narHash": "sha256-Pvw+mqgv8pQ3aVDsGxqutwDYOGftP/3v//tY2AjKmtA=",
+        "lastModified": 1798179032,
+        "narHash": "sha256-2M3Cyj5dbdhz/a20lTqi4/ZL3Ut2+6J0C08TxlpIhJU=",
         "owner": "dlipicar",
         "repo": "lez-indexer-module",
-        "rev": "fd027efc384d2125cf1c691de56db661cf61b2ce",
+        "rev": "9992d2cf0a50b509c68b91f62a1f75d119a049ce",
         "type": "github"
       },
       "original": {
@@ -552,11 +552,11 @@
       },
       "locked": {
         "dir": "logos-lez-rln-module/logos_module",
-        "lastModified": 1797782511,
-        "narHash": "sha256-4PdQl3EY5d/6XxMLLkY5VY0Iei2LOw8rEczKmENC+44=",
+        "lastModified": 1798179039,
+        "narHash": "sha256-UA5OSZQp2ry4DVbffGAuqJBl18dApA7xte36I6sy5Fc=",
         "owner": "dlipicar",
         "repo": "logos-rln-modules",
-        "rev": "8a57b15e56981ab510ea9e726fbef58ff7b6f8a3",
+        "rev": "e772c191e052a370410e5a302b27d1b29184512d",
         "type": "github"
       },
       "original": {
@@ -570,17 +570,17 @@
     "logos-lips": {
       "flake": false,
       "locked": {
-        "lastModified": 1794946157,
-        "narHash": "sha256-wX+sqcR8YtAmZj24Wg8Gq+7TB310IGU4E/W9apHc0C4=",
+        "lastModified": 1797686894,
+        "narHash": "sha256-FgcKJ7KyshRwNEhomG/k0SRznlWL+cX3AJoLmzAk7Yg=",
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
-        "revCount": 500,
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
+        "revCount": 501,
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       },
       "original": {
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       }
@@ -588,17 +588,17 @@
     "logos-lips_2": {
       "flake": false,
       "locked": {
-        "lastModified": 1794946157,
-        "narHash": "sha256-wX+sqcR8YtAmZj24Wg8Gq+7TB310IGU4E/W9apHc0C4=",
+        "lastModified": 1797686894,
+        "narHash": "sha256-FgcKJ7KyshRwNEhomG/k0SRznlWL+cX3AJoLmzAk7Yg=",
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
-        "revCount": 500,
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
+        "revCount": 501,
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       },
       "original": {
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       }
@@ -629,11 +629,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797783967,
-        "narHash": "sha256-ITalZme5wHTHvf0Xxco5mQQbLQ4/tUry9n5GbP37GRU=",
+        "lastModified": 1798179035,
+        "narHash": "sha256-cNlH5Pv6gENg7589/a75HJE/YSZwS2Pd7P0Oo2VzdGc=",
         "owner": "dlipicar",
         "repo": "logos-membership-allocation-module",
-        "rev": "ed5dadc53fa1363318f4f5f031c911ab6cd1c073",
+        "rev": "81c4ad9a9df7170f3724725a3bdd2fe541c41682",
         "type": "github"
       },
       "original": {
@@ -670,11 +670,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797730597,
-        "narHash": "sha256-7HabrHotd9l74VLYj+zs0PlsBLYhSa6FI7sbGtVM6ow=",
+        "lastModified": 1798179037,
+        "narHash": "sha256-7USOSwpMiv0xC1VCGK8Kvax5WwZ0Wmh6xYEawn3zbZ4=",
         "owner": "dlipicar",
         "repo": "logos-membership-allocation-client-module",
-        "rev": "29a5bd557cac8bab3fa9bd9baae32e0c43391d59",
+        "rev": "83921a1bd83b04357d0830ffc6b2c023bf28725b",
         "type": "github"
       },
       "original": {
@@ -786,11 +786,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797730602,
-        "narHash": "sha256-FB2ydlOYte3xafNhiitHEGUU90OT5IyyhmqswgzOm7A=",
+        "lastModified": 1798178230,
+        "narHash": "sha256-SEV8szY+/t8zmOuWekgbqMiPWdTFyZAVzMqUYKVvTXc=",
         "owner": "dlipicar",
         "repo": "openmetrics-module",
-        "rev": "d3e512fa71f9af787abc3498b28cbe21354bdaa9",
+        "rev": "3b8558f0f3156739243abc0db231b60083f08fe5",
         "type": "github"
       },
       "original": {
@@ -827,11 +827,11 @@
       },
       "locked": {
         "dir": "logos-rln-module/logos_module",
-        "lastModified": 1797782511,
-        "narHash": "sha256-4PdQl3EY5d/6XxMLLkY5VY0Iei2LOw8rEczKmENC+44=",
+        "lastModified": 1798179039,
+        "narHash": "sha256-UA5OSZQp2ry4DVbffGAuqJBl18dApA7xte36I6sy5Fc=",
         "owner": "dlipicar",
         "repo": "logos-rln-modules",
-        "rev": "8a57b15e56981ab510ea9e726fbef58ff7b6f8a3",
+        "rev": "e772c191e052a370410e5a302b27d1b29184512d",
         "type": "github"
       },
       "original": {
@@ -849,17 +849,17 @@
         "nixpkgs-nph": "nixpkgs-nph"
       },
       "locked": {
-        "lastModified": 1797605314,
-        "narHash": "sha256-mKU6g6exmTgK4hccdEA28E34yjRX2/nmDvod2zjWGQM=",
+        "lastModified": 1798112253,
+        "narHash": "sha256-2dySXSVLb4a8UiCYJlXa7WPHZWp2vN+5MGI7roF7W0o=",
         "owner": "logos-co",
         "repo": "logos-sdk-common",
-        "rev": "406404b2442c601f495c6908839e8cdb61cf2ad0",
+        "rev": "cef76dbea36646ac9cb585e67a00b587f967b336",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-sdk-common",
-        "rev": "406404b2442c601f495c6908839e8cdb61cf2ad0",
+        "rev": "cef76dbea36646ac9cb585e67a00b587f967b336",
         "type": "github"
       }
     },
@@ -875,17 +875,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797606784,
-        "narHash": "sha256-qOk4PiIWSXnueTHhLuaBX1f1mAp/VwtTMN/b5dLuIX4=",
+        "lastModified": 1798114343,
+        "narHash": "sha256-JQWBQXjmIi42QkT+tTd9QV69SXuK4wtCkMpa+Q+t3eM=",
         "owner": "logos-co",
         "repo": "logos-sdk-cpp",
-        "rev": "9815b4cb79b9e48bc1650904af02189e06463c4b",
+        "rev": "226ea98ef0c185d613a346f07e22329008a4c0f3",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-sdk-cpp",
-        "rev": "9815b4cb79b9e48bc1650904af02189e06463c4b",
+        "rev": "226ea98ef0c185d613a346f07e22329008a4c0f3",
         "type": "github"
       }
     },
@@ -899,17 +899,17 @@
         "nixpkgs-nph": "nixpkgs-nph_2"
       },
       "locked": {
-        "lastModified": 1797608224,
-        "narHash": "sha256-77YOndIJyu6A0Kz3PEyuv266ryo5ySmfsT1OQxk6hJw=",
+        "lastModified": 1798114084,
+        "narHash": "sha256-n/yU3svx/eHvmW2Hes3+7zwPB4xsEWmFnJn33oQREWI=",
         "owner": "logos-co",
         "repo": "logos-sdk-nim",
-        "rev": "37bd4824371479a70c773d6f338c8cb62cb48574",
+        "rev": "9226c7aa24e296728bb3f3dcec15f20389a7c86e",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-sdk-nim",
-        "rev": "37bd4824371479a70c773d6f338c8cb62cb48574",
+        "rev": "9226c7aa24e296728bb3f3dcec15f20389a7c86e",
         "type": "github"
       }
     },
@@ -932,17 +932,17 @@
         "rust-overlay": "rust-overlay_5"
       },
       "locked": {
-        "lastModified": 1797606783,
-        "narHash": "sha256-mU6+Es7sqHjajUZ+QHP+7z1b7RJHhUrMGQbI3gGXyos=",
+        "lastModified": 1798177802,
+        "narHash": "sha256-/ZJ+qol5/MfPK3sFvc3PovsJhwrBNHga2uFbT8bGisg=",
         "owner": "logos-co",
         "repo": "logos-sdk-rust",
-        "rev": "ef620a72f06394bb8e961db572b609a9fa9bfc70",
+        "rev": "b9240f127b52fb447f060c2c27cae244dd7a0b73",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-sdk-rust",
-        "rev": "ef620a72f06394bb8e961db572b609a9fa9bfc70",
+        "rev": "b9240f127b52fb447f060c2c27cae244dd7a0b73",
         "type": "github"
       }
     },
@@ -962,11 +962,11 @@
       },
       "locked": {
         "dir": "logos_module",
-        "lastModified": 1797769164,
-        "narHash": "sha256-/BAF6U4Ehv54I3bV/yVt4WpRQPluou+/8gdvxpxeHXc=",
+        "lastModified": 1798116637,
+        "narHash": "sha256-CncT0vpaf5r1DUjU8I3gYddEfvIslAJ0wUBkxc5bsi8=",
         "owner": "dlipicar",
         "repo": "logos-storage-nim",
-        "rev": "f1845448e447e5e831f1644d5085d5f949cf0d41",
+        "rev": "3e19b6c7cb93feef1c59d34f874d7cf346eea35a",
         "type": "github"
       },
       "original": {
@@ -995,17 +995,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797720807,
-        "narHash": "sha256-jh6jJm56skfRkPChFU9+V8K14cpNmt8aerTfX90wHlc=",
+        "lastModified": 1798165973,
+        "narHash": "sha256-fDCOD89BojUdcspzib/vvEfOJ8histRII58e/PepR90=",
         "owner": "logos-co",
         "repo": "logosd-nim",
-        "rev": "404e590af35dd81240d55c31a39b5ac7fb710257",
+        "rev": "2857cba2e570580e6b38a216ec0b5c4e5448f9bf",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logosd-nim",
-        "rev": "404e590af35dd81240d55c31a39b5ac7fb710257",
+        "rev": "2857cba2e570580e6b38a216ec0b5c4e5448f9bf",
         "type": "github"
       }
     },
