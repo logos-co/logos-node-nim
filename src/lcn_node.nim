@@ -35,6 +35,7 @@ const
   DaemonStopMs = PrepareGraceMs + ShutdownGraceMs + 5_000
   LogosdExitMs = PrepareGraceMs + 2 * ShutdownGraceMs + 5_000 + 10_000
   KillWaitMs = 5_000
+  SocketWaitMs = 10_000 # for the control socket of a logosd that this launcher did not start
   HostWaitMs = 10_000
   ModuleHostName = "logos-module-host"
   KeystoreTimeoutMs = 180_000
@@ -447,6 +448,7 @@ type
   Logosd = object
     pid: Pid
     own: bool
+    answered: bool ## it has answered a control command, so its socket was open
     ended: bool
     status: cint
     probedAt: MonoTime
@@ -1298,13 +1300,18 @@ proc stopNode(n: Node, lg: var Logosd, base: int): bool =
     var
       t: MonoTime
       o: Outcome
-    for attempt in 1 .. 2:
-      say("--- daemon stop --wait")
+      noSocket = false
+    proc sendStop() =
       t = getMonoTime()
       o = n.ctl(
         ["daemon", "stop", "--wait"], (DaemonStopMs - 1000) div 2, abortAt = base + 1,
         limitMs = DaemonStopMs,
       )
+      noSocket =
+        o.code != 0 and not o.aborted and not o.timedOut and why(o).startsWith("no daemon")
+    for attempt in 1 .. 2:
+      say("--- daemon stop --wait")
+      sendStop()
       # A closed terminal hangs up the launcher's process group more than once, and
       # a new child is in that group until its setpgid. posix_spawn keeps signals
       # blocked in it until the mask is set, after SIGDEF has made SIGHUP default
@@ -1313,6 +1320,17 @@ proc stopNode(n: Node, lg: var Logosd, base: int): bool =
       if o.signal != SIGHUP or o.aborted or o.timedOut or attempt == 2:
         break
       say("SIGHUP ended daemon stop: running it once more")
+    # No control socket: logosd has not opened it yet, or its shutdown runs and has
+    # closed it, which comes after the preparations. A logosd of this launcher is
+    # known by its answer to `status`. Of another launcher's nothing is known: asked
+    # again, it opens the socket or it ends, and SIGTERM is for the one that does
+    # neither.
+    if noSocket and not lg.own:
+      say("no control socket (" & why(o) & "): waiting for it, or for logosd's end")
+      while noSocket and (getMonoTime() - t0).ms < SocketWaitMs and s.level < 2 and
+          not lg.checkEnded(n):
+        os.sleep(200)
+        sendStop()
     let w = why(o)
     if o.code == 0:
       s.accepted = true
@@ -1323,10 +1341,21 @@ proc stopNode(n: Node, lg: var Logosd, base: int): bool =
       s.accepted = true
       s.acceptedAt = t
       say("the shutdown was accepted; the control socket is still there after " & secs(t))
-    elif not o.aborted and not o.timedOut and w.startsWith("no daemon"):
+    elif lg.checkEnded(n):
+      discard
+    elif noSocket and lg.answered:
       s.accepted = true
       s.acceptedAt = t
       say("no daemon answers: the shutdown is already running (" & w & ")")
+    elif not o.aborted and not o.timedOut and "the Runtime is shutting down" in w:
+      # This stop joined the preparations of another one, and that one's shutdown
+      # began first.
+      s.accepted = true
+      s.acceptedAt = t
+      say("the shutdown is already running (" & w & ")")
+    elif noSocket:
+      say("logosd has no control socket: it has not got this stop (" & w & ")")
+      s.forceTerm = true
     elif not o.aborted:
       say("daemon stop could not be delivered (" & w & ")")
       s.forceTerm = true
@@ -1510,6 +1539,7 @@ proc waitAllInstancesReady(
     if s.aborted:
       return (wInterrupted, "")
     if s.code == 0:
+      lg.answered = true
       break
     if getMonoTime() > statusDeadline:
       return (

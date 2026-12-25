@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ported 20-case launcher lifecycle check suite for lcn-node L3
+# Ported 22-case launcher lifecycle check suite for lcn-node L3
 # (7 modules: storage, lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics;
 # W3-S orchestrated stop + state-preserving `lcn-node upgrade`).
 #
@@ -538,24 +538,27 @@ leftover
 # --- 10. Ctrl+C during start --------------------------------------------------
 step "check 10: SIGINT during the start"
 launch duringstart "$D1"
-if await_line "logosd started" 120; then
+c10() {
+  await_line "logosd started" 120 || return 1
   note_logosd
-  kill -INT "$LPID"
-  await_exit 180
+  local lpid t10
   lpid=$(logosd_pid "$D1")
+  kill -INT "$LPID"
+  t10=$SECONDS
+  await_exit 180 || return 1
+  t10=$((SECONDS - t10))
   cat "$LOUT"
-  if [ "$LCODE" = 130 ] && grep -q "during the start" "$LOUT" && ! alive "$lpid" && no_hosts &&
-    ! pgrep -f "logosctl --session-dir $D1/session" >/dev/null; then
-    if run_ready afterstart "$D1"; then
-      pass 10 "exit 130, stop ran, no process left, next run ready"
-    else
-      fail 10 "next run: $(tail -5 "$LOUT")"
-    fi
-  else
-    fail 10 "exit $LCODE"
-  fi
+  echo "  the stop took $t10 s"
+  [ "$LCODE" = 130 ] && grep -q "during the start" "$LOUT" && ! alive "$lpid" && no_hosts &&
+    ! pgrep -f "logosctl --session-dir $D1/session" >/dev/null || return 1
+  # logosd was told to stop and did: nobody waited for it in vain and killed it.
+  ! grep -q "SIGKILL" <(grep -v "a third time: SIGKILL" "$LOUT") && [ "$t10" -le 15 ] || return 1
+  run_ready afterstart "$D1"
+}
+if c10; then
+  pass 10 "exit 130, logosd stopped by itself within 15 s, no process left, next run ready"
 else
-  fail 10 "logosd did not start"
+  fail 10 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi
 leftover
 
@@ -779,6 +782,137 @@ else
 fi
 leftover
 
+# --- 21. A stop while the shutdown already runs --------------------------------
+step "check 21: SIGINT while a shutdown that somebody else asked for runs"
+# The Module Host of logosd $1 with an open file in the state directory of instance $2.
+# (Its library is a copy with a name that says nothing.)
+host_of() {
+  local p f
+  for p in $(pgrep -fx "logos-module-host --parent=$1"); do
+    for f in "/proc/$p/fd"/*; do
+      case "$(readlink "$f")" in "$D1/session/state/modules/$2"/*) echo "$p"; return 0 ;; esac
+    done
+  done
+  return 1
+}
+await_gone() { # the control socket of $1
+  local i
+  for i in $(seq 1 400); do
+    [ -e "$1/session/run/logosctl.sock" ] || return 0
+    sleep 0.05
+  done
+  return 1
+}
+# Nobody hurried logosd: all it was asked to prepare is prepared, and it ended by itself.
+unhurried() {
+  local err=$1/logs/logosd.err
+  grep "preparation: " "$err" | tail -3
+  grep -q "shutdown_runtime: preparation: 3 prepared" "$err" && grep -q "info: stopped" "$err" &&
+    ! grep -q "SIGTERM" "$err"
+}
+quiet_stop() { ! grep -E "SIGTERM to logosd \(pid|SIGKILL to logosd \(pid" "$LOUT"; }
+c21() {
+  local lpid held
+  # While storage takes its time to prepare: the control socket still answers.
+  launch preparing21 "$D1"
+  ready || return 1
+  lpid=$(logosd_pid "$D1")
+  held=$(host_of "$lpid" storage)
+  [ -n "$held" ] || { echo "  no host of storage"; return 1; }
+  kill -STOP "$held"
+  lj "$D1" daemon stop >/dev/null 2>&1 &
+  sleep 1
+  kill -INT "$LPID"
+  sleep 3
+  kill -CONT "$held"
+  await_exit 120 || return 1
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && quiet_stop && unhurried "$D1" && ! alive "$lpid" && no_hosts &&
+    ! grep -q "no daemon answers" "$LOUT" || return 1
+  # After the preparations, while blockchain takes its time to end: no socket.
+  launch ending21 "$D1"
+  ready || return 1
+  lpid=$(logosd_pid "$D1")
+  held=$(host_of "$lpid" blockchain)
+  [ -n "$held" ] || { echo "  no host of blockchain"; return 1; }
+  kill -STOP "$held"
+  lj "$D1" daemon stop >/dev/null 2>&1 &
+  await_gone "$D1" || { kill -CONT "$held"; echo "  the socket stayed"; return 1; }
+  kill -INT "$LPID"
+  await_line "the shutdown is already running" 20 || { kill -CONT "$held"; return 1; }
+  sleep 2
+  kill -CONT "$held"
+  await_exit 120 || return 1
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && quiet_stop && unhurried "$D1" && ! alive "$lpid" && no_hosts
+}
+if c21; then
+  pass 21 "no signal to logosd: storage, delivery and openmetrics prepared, logosd ended by itself"
+else
+  fail 21 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 22. lcn-node stop for a logosd without a control socket -------------------
+step "check 22: lcn-node stop, launcher gone, before logosd opens its socket and after it closed it"
+orphan() { # kills the launcher, so that nobody knows whether logosd answered
+  kill -KILL "$LPID"
+  wait "$LPID" 2>/dev/null
+  LPID=""
+}
+c22() {
+  local lpid held t22 i
+  launch early22 "$D1"
+  await_line "logosd started" 120 || return 1
+  note_logosd
+  lpid=$(logosd_pid "$D1")
+  orphan
+  newout stop-early22
+  t22=$SECONDS
+  for i in $(seq 1 50); do
+    "$LN" --data-dir "$D1" stop >"$LOUT" 2>&1
+    LCODE=$?
+    # Before logosd holds the session's lock no node is seen.
+    grep -q "no node runs" "$LOUT" && alive "$lpid" || break
+    sleep 0.1
+  done
+  t22=$((SECONDS - t22))
+  cat "$LOUT"
+  echo "  the stop took $t22 s"
+  if grep -q "no control socket" "$LOUT"; then
+    echo "  it came before the control socket: the launcher waited for it"
+  else
+    echo "  it came when the control socket was open: no wait"
+  fi
+  [ "$LCODE" = 0 ] && ! alive "$lpid" && no_hosts && [ "$t22" -le 25 ] &&
+    grep -q "stopping the node" "$LOUT" &&
+    ! grep -q "SIGKILL to logosd (pid" "$LOUT" || return 1
+  launch ending22 "$D1"
+  ready || return 1
+  lpid=$(logosd_pid "$D1")
+  orphan
+  held=$(host_of "$lpid" blockchain)
+  [ -n "$held" ] || { echo "  no host of blockchain"; return 1; }
+  kill -STOP "$held"
+  lj "$D1" daemon stop >/dev/null 2>&1 &
+  await_gone "$D1" || { kill -CONT "$held"; echo "  the socket stayed"; return 1; }
+  newout stop-ending22
+  "$LN" --data-dir "$D1" stop >"$LOUT" 2>&1 &
+  LPID=$!
+  sleep 3
+  kill -CONT "$held"
+  await_exit 120 || return 1
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && quiet_stop && unhurried "$D1" && ! alive "$lpid" && no_hosts || return 1
+  run_ready after22 "$D1"
+}
+if c22; then
+  pass 22 "a starting logosd stopped by itself; one that was ending got no signal; next run ready"
+else
+  fail 22 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
+fi
+leftover
+
 # --- 18. Stopped intent -------------------------------------------------------
 step "check 18: an instance stopped by hand, then a new run"
 launch stopbyhand "$D1"
@@ -982,11 +1116,11 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 20); do
+for i in $(seq 1 22); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/20 passed (total $((SECONDS - T0))s)"
-[ $n = 20 ] || die "$((20 - n)) check(s) did not pass"
+echo "$n/22 passed (total $((SECONDS - T0))s)"
+[ $n = 22 ] || die "$((22 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"
