@@ -561,10 +561,24 @@ proc cmdSeederConfig(opts: seq[(string, string)]) =
           StorageInstance,
         ),
         providerScope(storageFetch, [A.Discover]),
+        providerScope(
+          storageFetch,
+          [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
+          StorageInstance,
+        ),
         providerScope(metricsSource, [A.Discover]),
+        providerScope(
+          metricsSource, [A.Call, A.Establish_route, A.Renew_route], StorageInstance
+        ),
       ],
     ),
-    allowRule(StorageInstance, [providerScope(storagePrimary, [A.Publish_event])]),
+    allowRule(
+      StorageInstance,
+      [
+        providerScope(storagePrimary, [A.Publish_event]),
+        providerScope(storageFetch, [A.Publish_event]),
+      ],
+    ),
   ]
   sortSet(rules)
   dc.policy.arm_Capability_authority.rules = rules
@@ -670,7 +684,7 @@ proc cmdNodeConfig(opts: seq[(string, string)], flags: seq[string]) =
   )
 
   # Capability Authority policy:
-  # - lcn_call -> storage (+ lez_rln when configured)
+  # - lcn_call -> storage, with a scope for each interface (+ lez_rln when configured)
   # - NO rules for package_manager (logosd S9-S14 cover it)
   # - NO rules for rln_module or delivery_module (Option 2 auto-grants cover runtime --package)
   # - NO manual rule for orchestrator (logosd preparationGrants covers implements/extends)
@@ -683,7 +697,15 @@ proc cmdNodeConfig(opts: seq[(string, string)], flags: seq[string]) =
       StorageInstance,
     ),
     providerScope(storageFetch, [A.Discover]),
+    providerScope(
+      storageFetch,
+      [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
+      StorageInstance,
+    ),
     providerScope(metricsSource, [A.Discover]),
+    providerScope(
+      metricsSource, [A.Call, A.Establish_route, A.Renew_route], StorageInstance
+    ),
   ]
   if not noLez:
     cliScopes.add(providerScope(lezPrimary, [A.Discover]))
@@ -694,7 +716,13 @@ proc cmdNodeConfig(opts: seq[(string, string)], flags: seq[string]) =
     )
   var rules = @[
     allowRule(nodelib.CliInstance, cliScopes),
-    allowRule(StorageInstance, [providerScope(storagePrimary, [A.Publish_event])]),
+    allowRule(
+      StorageInstance,
+      [
+        providerScope(storagePrimary, [A.Publish_event]),
+        providerScope(storageFetch, [A.Publish_event]),
+      ],
+    ),
   ]
   sortSet(rules)
   dc.policy.arm_Capability_authority.rules = rules

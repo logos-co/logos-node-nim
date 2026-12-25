@@ -1088,8 +1088,10 @@ proc nodeConfig*(
         ),
       ],
     ),
-    # lcn_call, the operator's local CLI instance -> all 7 modules (+ discover on
-    # lcn.storage_fetch and lcn.metrics_source). On blockchain it holds every class of
+    # lcn_call, the operator's local CLI instance -> all 7 modules. A scope covers one
+    # contract, so storage's and delivery's interfaces have scopes of their own; on
+    # blockchain's lcn.metrics_source it has discover alone, since no class of the
+    # module's names collect_metrics. On blockchain it holds every class of
     # the module's policy-classes.json, under v3, v2 and v1. No other subject holds one:
     # `spend`, `keys` and `pow-mining` go to no remote caller (`remote: never`, G476).
     allowRule(
@@ -1102,7 +1104,17 @@ proc nodeConfig*(
           instances.storage,
         ),
         providerScope(storageFetch, [A.Discover]),
+        providerScope(
+          storageFetch,
+          [A.Call, A.Establish_route, A.Renew_route, A.Subscribe_event],
+          instances.storage,
+        ),
         providerScope(metricsSource, [A.Discover]),
+        providerScopeInstances(
+          metricsSource,
+          [A.Call, A.Establish_route, A.Renew_route],
+          [instances.storage, instances.delivery],
+        ),
         providerScope(lezRlnPrimary, [A.Discover]),
         providerScope(
           lezRlnPrimary, [A.Call, A.Establish_route, A.Renew_route], instances.lezRln
@@ -1131,8 +1143,14 @@ proc nodeConfig*(
         ),
       ] & operatorBlockchain,
     ),
-    # publish-event for modules that emit events
-    allowRule(instances.storage, [providerScope(storagePrimary, [A.Publish_event])]),
+    # publish-event for modules that emit events, storage's on lcn.storage_fetch too
+    allowRule(
+      instances.storage,
+      [
+        providerScope(storagePrimary, [A.Publish_event]),
+        providerScope(storageFetch, [A.Publish_event]),
+      ],
+    ),
     allowRule(instances.rln, [providerScope(rlnPrimary, [A.Publish_event])]),
     allowRule(instances.delivery, [providerScope(deliveryPrimary, [A.Publish_event])]),
     allowRule(instances.blockchain, [providerScope(bcPrimary, [A.Publish_event])]),

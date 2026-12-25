@@ -198,15 +198,30 @@ for m in ["storage.name_publish", "storage.name_stop_publishing"]:
   )
   echo "ok: ", m, ": the operator's CLI only"
 
-# lcn.metrics_source: openmetrics may call it where it did, and nowhere else.
+# lcn.metrics_source: openmetrics may call it on blockchain, storage and delivery, the
+# operator's CLI on the last two.
 for (name, who) in consumers:
   for target in [BlockchainInstance, StorageInstance, DeliveryInstance, RlnInstance]:
     want(
       allowed(who, request(cfg.metricsSource, [PaActionKind.Call], target)) ==
-        (name == OpenmetricsInstance and target != RlnInstance),
+        (
+          (name == OpenmetricsInstance and target != RlnInstance) or
+          (name == CliInstance and target in [StorageInstance, DeliveryInstance])
+        ),
       "lcn.metrics_source of " & target & ": " & name,
     )
-echo "ok: lcn.metrics_source is openmetrics's on blockchain, storage and delivery"
+echo "ok: lcn.metrics_source is openmetrics's on blockchain, storage and delivery, and " &
+  "the operator's CLI's on storage and delivery"
+
+# lcn.storage_fetch: a rule on storage's own contract does not cover it.
+for (name, who) in consumers:
+  for action in [PaActionKind.Call, PaActionKind.Subscribe_event]:
+    want(
+      allowed(who, request(cfg.storageFetch, [action], StorageInstance)) ==
+        (name == CliInstance),
+      "lcn.storage_fetch of storage: " & $action & ": " & name,
+    )
+echo "ok: lcn.storage_fetch of storage is the operator's CLI's alone"
 
 # [LR-C1] Testnet v0.4 RLN & Delivery config parity (matches logos-delivery-module v0.4.2 rln_presets.cpp).
 import logos_sdk_common/cbor/decode as cborDec

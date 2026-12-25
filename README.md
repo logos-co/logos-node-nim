@@ -48,6 +48,8 @@ The launcher's policy has no rule for an auth provider, so `membership_allocatio
 
 Only the operator's local CLI instance, `lcn_call` (`lcn-node ctl call`), reaches the two modules' own contracts. `openmetrics` reads both through `lcn.metrics_source`, and no rule names a consumer of another Runtime.
 
+A rule covers one contract, so an interface that a module implements has rules of its own. The CLI has them for `lcn.storage_fetch` on `storage` and for `lcn.metrics_source` on `storage` and `delivery` (`lcn-node ctl call storage_module collect_metrics`), and `storage` may publish the event of `lcn.storage_fetch`.
+
 On `blockchain` the CLI holds every policy class of the `policy-classes.json` in the module's package, under contracts v3, v2 and v1: `chain-read`, `node-status`, `wallet-read`, `spend`, `keys` and `pow-mining` (`pow_start_mining`, `pow_stop_mining`; v3 only). `spend`, `keys` and `pow-mining` are for local subjects only (`"remote": "never"`). On `storage` it holds the whole contract, the administrative `name_publish` and `name_stop_publishing` among it. The flake check `policy` evaluates the launcher's rules for each of them.
 
 ### Commands
