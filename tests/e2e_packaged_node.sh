@@ -433,7 +433,7 @@ echo "  dynamic delivery_module ($DEL_INST) created, started & called via Option
 
 # [CW-C2] Zero-config packaged `lez_core`: exercises PM install + [SPEC LOADER §3] single-file
 # stageArtifact() + dlopen of liblez_core + liblez_lp_bridge + libcore_ffi (`LC-F2`) with zero network calls!
-LZC_CR=$(nctl --json module create lez_core --package logos.lez_core@0.5.0 --state lez_core_state --request-key n6b-lez-core-1)
+LZC_CR=$(nctl --json module create lez_core --package logos.lez_core@0.5.0 --request-key n6b-lez-core-1)
 [ "$(printf '%s' "$LZC_CR" | jq -r .status)" = "ok" ] || die "create lez_core failed: $LZC_CR"
 LZC_INST=$(printf '%s' "$LZC_CR" | jq -r '.result.instance')
 nctl module start lez_core --instance "$LZC_INST" >/dev/null
