@@ -422,8 +422,8 @@ proc rule(names: NodeNames, line: Line, m: var Meaning) =
     events: "event" in opts,
     remote: "remote-runtime" in opts,
     everyone: "subject-any" in flags,
-    instances: opts.getOrDefault("subject-instance"),
-    modules: opts.getOrDefault("subject-module"),
+    instances: opts.getOrDefault("subject-instance").parts,
+    modules: opts.getOrDefault("subject-module").parts,
   )
   if m.kind in ["allow", "issue"]:
     m.forControl =

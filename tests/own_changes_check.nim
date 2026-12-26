@@ -342,6 +342,19 @@ for (line, state, control) in [
     "policy add-rule --kind deny --subject-any --scope runtime-control --method stop_module",
     false, false,
   ),
+  # One of several subjects.
+  (
+    "policy add-rule --kind deny --subject-instance lcn_call,storage --action call " &
+      "--contract delivery_module",
+    true,
+    false,
+  ),
+  (
+    "policy add-rule --kind deny --subject-module rln_module,logosctl " &
+      "--scope runtime-control --method list_modules",
+    false,
+    true,
+  ),
 ]:
   let m = meaningOf(line, names)
   want(m.faults.len == 0, line & ": " & m.faults.join("; "))
@@ -349,6 +362,17 @@ for (line, state, control) in [
     m.deliveryState == state and m.control == control,
     line & ": hinders the start wrongly",
   )
+
+# What the start names as control of the Runtime, also for one of several subjects.
+for (line, control) in {
+  "policy add-rule --subject-instance logosctl --scope runtime-control": true,
+  "policy add-rule --subject-instance logosctl,storage --scope runtime-control": true,
+  "policy add-rule --subject-module rln_module,logosctl --scope runtime-control": true,
+  "policy add-rule --subject-instance storage,rln --scope runtime-control": false,
+}:
+  let m = meaningOf(line, names)
+  want(m.faults.len == 0, line & ": " & m.faults.join("; "))
+  want(m.forControl == control, line & ": wrongly told as control of the Runtime")
 
 # From a rule back to a line ---------------------------------------------------------------
 
