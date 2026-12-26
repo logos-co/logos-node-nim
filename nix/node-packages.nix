@@ -158,7 +158,10 @@ let
     dir = "tests";
     main = "own_changes_check";
     output = "own-changes-check";
-    extraSources = [ ../src/ownchanges.nim ];
+    extraSources = [
+      ../src/ownchanges.nim
+      ../src/ownrules.nim
+    ];
     installPhase = ''
       install -Dm755 build/own-changes-check $out/bin/own-changes-check
     '';
@@ -168,7 +171,10 @@ let
     pname = "lcn-node";
     main = "lcn_node";
     output = "lcn-node";
-    extraSources = [ ../src/ownchanges.nim ];
+    extraSources = [
+      ../src/ownchanges.nim
+      ../src/ownrules.nim
+    ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
     passthru = { inherit policy-check own-changes-check; };
     installPhase = ''

@@ -1222,7 +1222,7 @@ proc gives(n: Node, command: seq[string]): Opt[CborValue] =
 proc namesFor(s: Side): NodeNames =
   let contracts = moduleContracts(s.paths).valueOr:
     die("this build's contracts cannot be read: " & error)
-  NodeNames(instances: namedInstances(s.instances), contracts: contracts)
+  nodeNames(s.instances, contracts)
 
 proc activeInstances(dc: LcnDaemonConfig, other: InstanceNames): InstanceNames =
   ## The instances that a configuration has; `other` where it has none.
