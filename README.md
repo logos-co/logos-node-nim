@@ -70,6 +70,7 @@ daemon config module-config blockchain --set log.level=warn
 - **`lcn-node changes` checks the file without a start,** also while the node runs, and says what each line gives. Its exit status is 1 when a line is at fault.
 - **Try a line on the running node first:** `lcn-node ctl policy add-rule …` reads the names in the same way.
 - **A setting's value can be secret.** `lcn-node` shows keys only, also for a line that is at fault, and gives the value to no other program as an argument. What you type after `lcn-node ctl` is an argument: while the command runs another user of the machine can read it, and it is in your shell's history.
+- **A setting is `--set KEY=VALUE`, `--unset KEY` or `--patch-json JSON`.** `--unset` removes an optional key.
 - **The file has to be yours alone** (mode 0600): whoever can write it decides who may do what on the node. A line can also give what no command gives a running node, such as control for `logosctl`. Each start names the lines that do.
 
 What you change in another way:
@@ -80,10 +81,12 @@ What you change in another way:
 | another rule of your own | goes. `lcn-node` prints its line, for the file |
 | a rule of `lcn-node`'s that you removed | comes back. To keep away what it allows, write a deny rule |
 | anything set with `daemon config set` | goes |
-| a module's value set with `config stage`, or its permissions set with `permissions set` | stay with the instance; the value as long as the build and your lines give the module the same one as before. An upgrade that gives the module a new name takes this build's value, with the lines of the file, and gives the permissions again |
+| a module's value set with `config stage` | stays. It stays with the instance as long as the build and your lines give the module the same value as before. Where they give another one, or an upgrade gives the module a new name, `lcn-node` first writes the keys that you changed into the file, as a line under `# taken over by lcn-node`. The start names the keys. If no line can say a value, or this build has no such key, nothing is set and the start stops |
+| the same key, on the node and in the file | the later one holds: your line, when you wrote it or changed it after the node got its configuration, and else the change on the node. The start says which keys of the node a line of the file replaces |
+| a module's permissions set with `permissions set` | stay with the instance. A module without `host-ambient` cannot start, so a start names it, and `upgrade` stops before it moves anything. Both name the command that gives it back, and the rule that `permissions set` needs |
 | a grant issued by hand to a module that gets a new name | not carried over. `upgrade` lists them, where a rule lets the CLI read grants |
 
-`lcn-node` keeps the configuration that it replaces, readable for you alone: `config/replaced/replaced-configuration-<time>.cbor` at a start, `config/replaced/pre-upgrade-configuration-<time>.cbor` at an upgrade. What you change while `logosd` runs for an upgrade is kept too, under the first name. `lcn-node ctl policy show --file FILE` prints the rules in one.
+`lcn-node` keeps the configuration that it replaces, readable for you alone: `config/replaced/replaced-configuration-<time>.cbor` at a start, `config/replaced/pre-upgrade-configuration-<time>.cbor` at an upgrade. Beside each lie the lines of `own-changes` that it had (`.own-changes`). `lcn-node` reads them to tell what you changed on the running node, so leave the newest ones there. What you change while `logosd` runs for an upgrade is kept too, under the first name. `lcn-node ctl policy show --file FILE` prints the rules in one.
 
 ### Commands
 
@@ -120,7 +123,7 @@ nix run github:logos-co/logos-node-nim -- upgrade
 
 The state is **moved, not copied**: the old instances are retired, and an older build cannot run the directory afterwards. Nothing takes a snapshot. The only way back is a copy of `<data-dir>/session/state` made while the node was stopped, so make one first if the directory holds keys you need.
 
-A module whose configuration schema changed gets a new instance too, since an instance keeps its configuration binding (CONFIGURATION l.145, l.255). Its new configuration is this build's, complete, with the lines of `config/own-changes`. Its whole state directory moves with it: for `blockchain` that is the chain, the keystore and the spend records (`spends.cbor`), so `spend_status` still answers for a request made before the upgrade.
+A module whose configuration schema changed gets a new instance too, since an instance keeps its configuration binding (CONFIGURATION l.145, l.255). Its new configuration is this build's, complete, with the lines of `config/own-changes` and with what you set on the running node. Where the schema changed, `upgrade` names the keys that are yours: that a value still fits does not say that it means the same. Its whole state directory moves with it: for `blockchain` that is the chain, the keystore and the spend records (`spends.cbor`), so `spend_status` still answers for a request made before the upgrade.
 
 An upgrade that fails (a module that does not start, an interrupted launcher) can be run again with the same or a newer build: it continues the moves that did not finish. The configuration it replaced is kept in `config/replaced/pre-upgrade-configuration-<time>.cbor`, also when no module had to move. A taken port stops the upgrade before it writes anything.
 

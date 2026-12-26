@@ -26,13 +26,14 @@ const
 # "storage_module" is the contract that this build has.
 #
 #   a value with a blank:      --set some.key="two\u0020words"
-#   a key with a dot in it:    --patch-json {"some":{"a.b":1}}
+#   several keys at once:      --patch-json {"some":{"key":1,"list":["a","b"]}}
+#   a key to remove:           --unset some.key
 #
 # "lcn-node changes" checks the file, also while the node runs. A line that names something this build does not
 # have stops the start. Put # before it to start without it.
 #
-# lcn-node adds lines at the end: a deny rule that was set on the running node with "lcn-node ctl". It changes
-# no line of yours.
+# lcn-node adds lines at the end: what was set on the running node with "lcn-node ctl", a deny rule or a value of a
+# module, when the next start or upgrade would take it away. A later line holds. It changes no line of yours.
 """
 
 proc ownLines*(text: string): seq[OwnLine] =

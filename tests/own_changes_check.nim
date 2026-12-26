@@ -10,7 +10,7 @@ import logos_sdk_common/cbor
 from logos_daemon/daemon_config_types import
   LcnAuthorityPolicy, LcnApRule, decode, encode, toCbor
 from logos_daemon/ctlhelpers import canonicalPolicyCbor
-import ../src/[nodelib, ownchanges]
+import ../src/[nodelib, ownchanges, ownsettings]
 
 dieName = "own_changes_check"
 
@@ -599,6 +599,221 @@ want(
     names,
   ).keys == @["log.level", "a.b.c"],
   "the keys of a setting",
+)
+
+# What was set on the running node, as a line ----------------------------------------------
+
+let schema = dir / "settings.cddl"
+writeFile(
+  schema,
+  """blockchain_config.root = {
+  level: tstr,
+  ? note: tstr,
+  ? count: int64,
+  ? on: bool,
+  ? key: bstr,
+  ? peers: [* tstr],
+  ? deep: blockchain_config.deep,
+  ? names: blockchain_config.names,
+}
+blockchain_config.names = { ? a: tstr, ? b: tstr, ? c: tstr }
+blockchain_config.deep = {
+  ? a: tstr,
+  ? b: uint64,
+  ? x: uint64,
+  ? c: { ? d: tstr },
+}
+""",
+)
+let declaration = blockchainDeclaration(schema)
+
+proc value(entries: varargs[(string, CborValue)]): seq[byte] =
+  encodeCbor(cborMap(entries.mapIt((cbor(it[0]), it[1]))))
+
+proc inner(entries: varargs[(string, CborValue)]): CborValue =
+  cborMap(entries.mapIt((cbor(it[0]), it[1])))
+
+proc settings(lines: varargs[string]): seq[Change] =
+  for l in lines:
+    for c in meaningOf(l, names).commands:
+      result.add(changesOf(c))
+
+proc withLine(on: seq[byte], line: string): seq[byte] =
+  ## As a start runs it.
+  let m = meaningOf(line, names)
+  want(
+    m.faults.len == 0 and m.commands.len == 1,
+    "the line \"" & line & "\" is refused: " & m.faults.join("; "),
+  )
+  result = on
+  for c in m.commands:
+    result = settingApplied(declaration, Opt.some(result), c).valueOr:
+      want(false, "the line \"" & line & "\" does not fit: " & error)
+      return
+
+proc live(
+    base, value, next: seq[byte], before: seq[Change] = @[], now: seq[Change] = @[]
+): Live =
+  Live(
+    name: "blockchain",
+    declaration: declaration,
+    value: value,
+    base: Opt.some(base),
+    next: next,
+    before: before,
+    now: now,
+  )
+
+const Set = "daemon config module-config blockchain "
+let info = value(("level", cbor"info"), ("note", cbor"/old/path"))
+let other = value(("level", cbor"info"), ("note", cbor"/new/path"))
+let warned = value(("level", cbor"warn"), ("note", cbor"/old/path"))
+
+block:
+  # The build's own change goes on, and the person's stays.
+  let c = carried(live(info, warned, other))
+  want(c.fault.len == 0 and c.line == Set & "--set level=warn", "level: " & $c)
+  want(
+    withLine(other, c.line) == value(("level", cbor"warn"), ("note", cbor"/new/path")),
+    "the person's key and the build's do not go together",
+  )
+  # Once the line is in the file there is nothing left to carry.
+  let again =
+    carried(live(info, warned, withLine(other, c.line), now = settings(c.line)))
+  want(again.line.len == 0 and again.fault.len == 0, "carried twice: " & $again)
+
+# Each form of a value, and back.
+for (what, its) in {
+  "a blank": value(("level", cbor"two words"), ("note", cbor"/old/path")),
+  "quotes": value(("level", cbor("'a' \"b\" \\c")), ("note", cbor"/old/path")),
+  "an end of line": value(("level", cbor("a\nb\t\x7f\xc2\x9b")), ("note", cbor"x")),
+  "letters past ASCII": value(("level", cbor"Grüße €"), ("note", cbor"")),
+  "texts that look like others": value(
+    ("level", cbor"42"),
+    ("note", cbor"true"),
+    ("names", inner(("a", cbor"hex:00"), ("b", cbor"-1"), ("c", cbor"[1]"))),
+  ),
+  "numbers": value(("level", cbor"info"), ("count", cbor(-7'i64)), ("on", cbor(false))),
+  "a large number":
+    value(("level", cbor"info"), ("deep", inner(("b", cbor(high(uint64)))))),
+  "bytes": value(("level", cbor"info"), ("key", cbor(@[0'u8, 255]))),
+  "no bytes": value(("level", cbor"info"), ("key", cbor(newSeq[byte]()))),
+  "a list": value(("level", cbor"info"), ("peers", cborArray(@[cbor"a b", cbor"c"]))),
+  "an empty list":
+    value(("level", cbor"info"), ("peers", cborArray(newSeq[CborValue]()))),
+  "an empty map": value(("level", cbor"info"), ("deep", inner())),
+  "a key that is gone": value(("level", cbor"info")),
+}:
+  let c = carried(live(info, its, other))
+  want(c.fault.len == 0 and c.line.len > 0, what & ": " & $c)
+  if c.line.len == 0:
+    continue
+  want(c.line.isWord == false and c.line.controlLine == 0, what & ": " & c.line)
+  want(withLine(info, c.line) == its, what & " is not what was set: " & c.line)
+  want(
+    said(c.line).find("words") < 0 and said(c.line).find("hex:") < 0,
+    what & " is shown: " & said(c.line),
+  )
+
+block:
+  # In a map: two keys that are gone and one that is new, and the key beside them is
+  # the build's.
+  let base = value(
+    ("level", cbor"info"),
+    ("deep", inner(("a", cbor"1"), ("b", cbor(1'u64)), ("x", cbor(1'u64)))),
+  )
+  let its = value(
+    ("level", cbor"info"),
+    ("deep", inner(("b", cbor(1'u64)), ("c", inner(("d", cbor"new"))))),
+  )
+  let next = value(
+    ("level", cbor"info"),
+    ("deep", inner(("a", cbor"1"), ("b", cbor(2'u64)), ("x", cbor(1'u64)))),
+  )
+  let c = carried(live(base, its, next))
+  want(c.fault.len == 0, "keys that are gone: " & $c)
+  want(
+    withLine(next, c.line) ==
+      value(
+        ("level", cbor"info"),
+        ("deep", inner(("b", cbor(2'u64)), ("c", inner(("d", cbor"new"))))),
+      ),
+    "keys that are gone: " & c.line,
+  )
+  want(c.keys.shown == "deep.a, deep.c, deep.x", "the keys: " & c.keys.shown)
+  want(
+    said(c.line) ==
+      "daemon config module-config blockchain --unset deep.a --unset deep.x --set deep.c=…",
+    "shown: " & said(c.line),
+  )
+
+want(
+  @[@["log", "level"], @["a b"], @["\x1b[2J", "x.y"]].shown ==
+    "log.level, \"a\\u0020b\", \"\\u001b[2J\".\"x.y\"",
+  "keys are shown as " & @[@["log", "level"], @["a b"], @["\x1b[2J", "x.y"]].shown,
+)
+
+block:
+  # Both changed one key.
+  let debug = settings(Set & "--set level=debug")
+  let trace = settings(Set & "--set level=trace")
+  let base = value(("level", cbor"debug"))
+  let its = value(("level", cbor"warn"))
+  let same = carried(live(base, its, base, before = debug, now = debug))
+  want(same.line == Set & "--set level=warn", "the node's change is newer: " & $same)
+  let newer =
+    carried(live(base, its, value(("level", cbor"trace")), before = debug, now = trace))
+  want(
+    newer.line.len == 0 and newer.older == @[@["level"]] and newer.fault.len == 0,
+    "the file's line is newer: " & $newer,
+  )
+  let gone = carried(live(base, its, value(("level", cbor"info")), before = debug))
+  want(
+    gone.line.len == 0 and gone.older == @[@["level"]],
+    "the line was taken out of the file since: " & $gone,
+  )
+  let whole = settings(Set & "--patch-json {\"deep\":{\"a\":\"1\"}}")
+  let below = value(("level", cbor"info"), ("deep", inner(("a", cbor"2"))))
+  let above = carried(live(value(("level", cbor"info")), below, base, now = whole))
+  want(above.older == @[@["deep"]], "a line for a key below: " & $above)
+
+block:
+  # What the configuration gave before is not known.
+  var x = live(info, warned, other)
+  x.base = Opt.none(seq[byte])
+  let c = carried(x)
+  want(
+    c.line.len == 0 and "level, note" in c.fault and "warn" notin c.fault,
+    "an unknown base: " & $c,
+  )
+  x.now = settings(Set & "--set level=error --set note=mine")
+  let decided = carried(x)
+  want(
+    decided.fault.len == 0 and decided.older == @[@["level"], @["note"]],
+    "the file decides: " & $decided,
+  )
+
+block:
+  # What no line can say.
+  let c = carried(
+    live(
+      info,
+      value(("level", cbor"info"), ("names", cborMap((cbor(1'u64), cbor"x")))),
+      other,
+    )
+  )
+  want(c.line.len == 0 and "names" in c.fault, "a key that is no text: " & $c)
+
+refused(Set & "--unset a=b", "--unset takes a key")
+refused(Set & "--unset [\"a\"]", "--unset takes a key")
+refused(Set & "--json {}", "has no place in this file")
+want(
+  meaningOf(Set & "--unset log.level", names).keys == @["log.level"],
+  "--unset's key is not among the keys",
+)
+want(
+  said(Set & "--unset log.level --unset=note") == Set & "--unset log.level --unset=note",
+  "--unset is shown as " & said(Set & "--unset log.level --unset=note"),
 )
 
 # The file ---------------------------------------------------------------------------------

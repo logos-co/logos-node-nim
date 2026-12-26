@@ -834,6 +834,8 @@ proc leaves(prefix: string, j: JsonNode, into: var seq[string]) =
   else:
     into.add(prefix)
 
+const SettingForm = "a setting is --set KEY=VALUE, --unset KEY or --patch-json JSON"
+
 proc setting(names: NodeNames, line: Line, m: var Meaning) =
   if line.words.len < 4:
     m.wrong.add(form("say which instance the setting is for"))
@@ -853,13 +855,14 @@ proc setting(names: NodeNames, line: Line, m: var Meaning) =
       m.renamed.add((its, now.get))
     its = now.get
   for name in line.givenNames:
-    if name notin ["set", "patch-json"]:
+    if name notin ["set", "unset", "patch-json"]:
       m.wrong.add(
         form(
           "--" & (if name == "value-json": "json" else: name) &
-            " has no place in this file: a setting is --set KEY=VALUE or --patch-json JSON"
+            " has no place in this file: " & SettingForm
         )
       )
+  m.keys.add(line.opts.getOrDefault("unset"))
   for x in line.opts.getOrDefault("set"):
     m.keys.add(x.split('=')[0])
   for x in line.opts.getOrDefault("patch-json"):
@@ -868,12 +871,13 @@ proc setting(names: NodeNames, line: Line, m: var Meaning) =
     except CatchableError as e:
       m.wrong.add(form("--patch-json: " & e.msg))
   if line.givenNames.len == 0:
-    m.wrong.add(form("it sets nothing: give --set KEY=VALUE or --patch-json JSON"))
+    m.wrong.add(form("it sets nothing: " & SettingForm))
   if m.wrong.len == 0:
     m.commands.add(argsOf(line.words[0 .. 2] & @[its], line.opts, line.flags))
 
 const
-  SettingOptions = ["--set", "--patch-json"] ## those that a line of the file takes
+  SettingOptions = ["--set", "--unset", "--patch-json"]
+    ## those that a line of the file takes
   OnlyThese =
     "this file takes \"" & AddRule & "\" and \"" & ModuleConfig & "\", nothing else"
 
@@ -914,8 +918,7 @@ func plain(word: string): bool =
 func holdsSetting(words: openArray[string]): bool =
   ## A setting stands in the line, as one does behind a rule whose line break is lost.
   for i in 0 .. words.high:
-    if optionOf(words[i])[0] in ["--set", "--patch-json", "--json"] or
-        words[i .. ^1].isSetting:
+    if optionOf(words[i])[0] in @SettingOptions & "--json" or words[i .. ^1].isSetting:
       return true
 
 type Word = object ## Of a rule's line.
@@ -1061,7 +1064,7 @@ func wordFault(words: openArray[string]): Opt[string] =
       let known = name.substr(2) in optionNames()
       return Opt.some(
         (if known: name & " has no place in this file" else: "an option is unknown") &
-          ": a setting is --set KEY=VALUE or --patch-json JSON"
+          ": " & SettingForm
       )
     if start == 0:
       inc i
@@ -1075,6 +1078,8 @@ func wordFault(words: openArray[string]): Opt[string] =
         "a key after --set is names with dots between them. For JSON there is " &
           "--patch-json JSON"
       )
+    if name == "--unset" and not value.plain:
+      return Opt.some("--unset takes a key, names with dots between them")
     inc i
 
 proc meaningOf*(text: string, names: NodeNames): Meaning =
@@ -1158,8 +1163,9 @@ func visible(text: string): string =
 proc said*(text: string): string =
   ## A line as it may be shown. A setting's values can be secret, and a line that is
   ## at fault has them anywhere: of all that is not a rule alone only the command, the
-  ## instance, the names of options and the keys of `--set` are shown. A rule at fault
-  ## has all but the words that nothing reads. A kept rule is shown as its bytes say it.
+  ## instance, the names of options and the keys of `--set` and `--unset` are shown. A
+  ## rule at fault has all but the words that nothing reads. A kept rule is shown as its
+  ## bytes say it.
   let words = text.splitWhitespace
   if words.isKept:
     let rule = decodeCbor(keptRule(words).get(@[]))
@@ -1181,23 +1187,33 @@ proc said*(text: string): string =
       word[start .. eq]
     else:
       ""
+  func removedAt(word: string, start: int): string =
+    ## A key to remove, when it is one.
+    if word.substr(start).plain:
+      word.substr(start)
+    else:
+      "…"
   var shown: seq[string]
-  var key = false ## the word before was `--set`
+  var waits = "" ## the word before, when it was an option that is followed by a key
   for i, w in words:
     let (name, start) = optionOf(w)
     var its = "…"
     if i < command.len and w == command[i] or
         i == command.len and words.isSetting and w.plain:
       its = w
-    elif not key and name.startsWith("--") and name.substr(2) in optionNames():
+    elif waits.len == 0 and name.startsWith("--") and name.substr(2) in optionNames():
       its = name
       if start > 0:
         its = w[0 ..< start] & "…"
         if name == "--set":
           its = w[0 ..< start] & keyAt(w, start) & "…"
-    elif key:
+        elif name == "--unset":
+          its = w[0 ..< start] & removedAt(w, start)
+    elif waits == "--set":
       its = keyAt(w, 0) & "…"
-    key = not key and w == "--set"
+    elif waits == "--unset":
+      its = removedAt(w, 0)
+    waits = if waits.len == 0 and w in ["--set", "--unset"]: w else: ""
     shown.add(its)
   joined(shown)
 

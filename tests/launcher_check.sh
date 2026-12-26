@@ -1429,11 +1429,181 @@ else
 fi
 leftover
 
+# --- 30. A value that was set on the running node ------------------------------
+step "check 30: a value that was set on the running node lasts, as a line when the configuration changes"
+# Each value of blockchain's configuration in hex: a key and its value.
+INTERVAL=7570646174655f696e74657276616c191c20 # update_interval: 7200
+DEBUG=6c6576656c656465627567                  # level: "debug"
+ERROR=6c6576656c656572726f72                  # level: "error"
+TRACE=6c6576656c657472616365                  # level: "trace"
+in_force() { # INSTANCE HEX...
+  local value h i=$1
+  shift
+  value=$(lj "$D1" config get "$i" | jq -r .result.state.current.value) || return 1
+  for h in "$@"; do
+    [[ $value == *$h* ]] || { echo "  $h is not in force on $i: $value"; return 1; }
+  done
+}
+stage() { lj "$D1" config stage blockchain "$@" >/dev/null 2>&1 || { echo "  config stage $* is refused"; return 1; }; }
+c30() {
+  local a=LCN_NODE_BLOCKCHAIN_DEPLOYMENT=$LC/dep30a.yaml b=LCN_NODE_BLOCKCHAIN_DEPLOYMENT=$LC/dep30b.yaml held
+  cp "$P_BDEP" "$LC/dep30a.yaml" && cp "$P_BDEP" "$LC/dep30b.yaml" && own_lines || return 1
+  # One value still waits when the node stops.
+  launch set30 "$D1"
+  ready && stage --set time.update_interval=7200 && stop_run && [ "$LCODE" = 0 ] || return 1
+  # The deployment file at another path: another value for the same instance.
+  launch_inner path30 "$D1" "$a"
+  ready || return 1
+  cat "$LOUT"
+  grep -q "set on the running node: blockchain, time.update_interval" "$LOUT" && ! grep -q 7200 "$LOUT" &&
+    [ "$(own_count)" = 1 ] && grep -qx "daemon config module-config blockchain --set time.update_interval=7200" "$OWN" &&
+    in_force blockchain "$INTERVAL" || { own_text; return 1; }
+  # Another one is in force before the node stops. The same configuration again: it stays by itself.
+  stage --set log.level=debug && lj "$D1" module stop blockchain_module --instance blockchain >/dev/null &&
+    lj "$D1" module wait blockchain_module --instance blockchain --state unloaded >/dev/null &&
+    lj "$D1" module start blockchain_module --instance blockchain >/dev/null &&
+    lj "$D1" module wait blockchain_module --instance blockchain --state ready >/dev/null &&
+    in_force blockchain "$INTERVAL" "$DEBUG" || return 1
+  stop_run && [ "$LCODE" = 0 ] || return 1
+  launch_inner same30 "$D1" "$a"
+  ready || return 1
+  ! grep -q "set on the running node\|set again" "$LOUT" && [ "$(own_count)" = 1 ] &&
+    in_force blockchain "$INTERVAL" "$DEBUG" || { cat "$LOUT"; return 1; }
+  stop_run && [ "$LCODE" = 0 ] || return 1
+  # A reader that fails stops the start, and nothing is set.
+  cat >"$LC/logosctl-blind" <<END
+#!$(command -v bash)
+case " \$* " in *" state show "*)
+  echo '{"status":"error","code":"MODULE_ERROR","message":"the store is not readable, says the test"}'
+  exit 1 ;;
+esac
+exec "$P_LOGOSCTL" "\$@"
+END
+  chmod +x "$LC/logosctl-blind"
+  held=$(cksum <"$DC1")
+  launch_inner blind30 "$D1" "$b LCN_NODE_LOGOSCTL=$LC/logosctl-blind"
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && grep -q "cannot be read: .*says the test" "$LOUT" && [ "$(cksum <"$DC1")" = "$held" ] &&
+    [ "$(own_count)" = 1 ] && no_hosts || return 1
+  # An end after the set and before logosd: the store holds the value that the replaced one gave.
+  cat >"$LC/logosctl-ends30" <<END
+#!$(command -v bash)
+echo "\$*" >>"$LC/args30"
+"$P_LOGOSCTL" "\$@" || exit
+case " \$* " in *" daemon config set "*) kill -KILL \$PPID ;; esac
+END
+  chmod +x "$LC/logosctl-ends30"
+  launch_inner ends30 "$D1" "$b LCN_NODE_LOGOSCTL=$LC/logosctl-ends30"
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 137 ] && [ "$(cksum <"$DC1")" != "$held" ] && [ "$(own_count)" = 2 ] || { own_text; return 1; }
+  # No program had a value among its arguments.
+  grep -q "state show" "$LC/args30" && ! grep -q "7200\|debug" "$LC/args30" || { cat "$LC/args30"; return 1; }
+  # What a start would refuse is no answer to what the node had: not in the session, and not in
+  # the newest configuration that was kept.
+  perl -0pi -e 's/leveledebug/leveledebux/' "$DC1"
+  grep -aq leveledebux "$DC1" || { echo "  the session's configuration has no such level"; return 1; }
+  cp "$DC1" "$D1/config/replaced/replaced-configuration-99991231-000000.cbor"
+  launch_inner builds30 "$D1" "LCN_NODE_BLOCKCHAIN_DEPLOYMENT=$P_BDEP"
+  ready || { cat "$LOUT"; return 1; }
+  [ "$(own_count)" = 2 ] && in_force blockchain "$INTERVAL" "$DEBUG" || { cat "$LOUT"; own_text; return 1; }
+  # The same key on the node, and then in the file: the file's line is the later one.
+  stage --set log.level=trace && stop_run && [ "$LCODE" = 0 ] || return 1
+  echo "daemon config module-config blockchain --set log.level=error" >>"$OWN"
+  launch_inner file30 "$D1" "$a"
+  ready || return 1
+  grep -q "and in config/own-changes since then: blockchain, log.level" "$LOUT" && [ "$(own_count)" = 3 ] &&
+    in_force blockchain "$INTERVAL" "$ERROR" || { cat "$LOUT"; own_text; return 1; }
+  # And the other way round.
+  stage --set log.level=trace && stop_run && [ "$LCODE" = 0 ] || return 1
+  launch_inner node30 "$D1" "$b"
+  ready || return 1
+  [ "$(own_count)" = 4 ] && in_force blockchain "$INTERVAL" "$TRACE" || { cat "$LOUT"; own_text; return 1; }
+  stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
+  # A line that the module refuses when it starts; corrected, the next start sets it.
+  echo "daemon config module-config blockchain --set log.filter=," >>"$OWN"
+  launch_inner refused30 "$D1" "$b"
+  await_exit 400
+  [ "$LCODE" = 1 ] && no_hosts || { cat "$LOUT"; return 1; }
+  sed -i.bak 's/log.filter=,$/log.filter=blend=warn/' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  launch_inner corrected30 "$D1" "$b"
+  ready || { cat "$LOUT"; return 1; }
+  # filter: "blend=warn"
+  [ "$(own_count)" = 5 ] && in_force blockchain "$INTERVAL" "$TRACE" 66696c7465726a626c656e643d7761726e ||
+    { cat "$LOUT"; own_text; return 1; }
+  stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
+  # Without the lines the build's values are back.
+  own_lines
+  launch clean30 "$D1"
+  ready && ! in_force blockchain "$INTERVAL" >/dev/null && stop_run && [ "$LCODE" = 0 ] && no_hosts
+}
+if c30; then
+  pass 30 "it holds over a new path, an ended start and a second change; the later of file and node holds; a blind reader sets nothing"
+else
+  fail 30 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 31. A permission that was taken away --------------------------------------
+step "check 31: upgrade stops before it moves a module that has no permission to start"
+c31() {
+  local out lpid held bc=LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc31
+  local may="policy add-rule --subject-instance logosctl --scope runtime-control --method update_permission_settings"
+  cp -R "$P_BPKG" "$LC/bc31" && chmod -R u+w "$LC/bc31" || return 1
+  echo '; check 31' >>"$LC/bc31/share/logos-blockchain-module/blockchain_config.cddl"
+  own_lines "$may"
+  launch perm31 "$D1"
+  ready || return 1
+  out=$(lj "$D1" permissions set blockchain --clear 2>&1) || { echo "  permissions set: $out"; return 1; }
+  lpid=$(logosd_pid "$D1")
+  held=$(cksum <"$DC1")
+  orphan
+  # Asked while the node runs: it goes on.
+  launch_inner live31 "$D1" "$bc" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && grep -q "blockchain has not the permission" "$LOUT" && grep -q "The node still runs" "$LOUT" &&
+    ! grep -q "That needs this line" "$LOUT" && alive "$lpid" || return 1
+  "$LN" --data-dir "$D1" stop && no_hosts || return 1
+  # The command needs the rule, so without the line the message has it.
+  own_lines
+  launch_inner stopped31 "$D1" "$bc" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && grep -q "blockchain has not the permission" "$LOUT" && ! grep -q "logosd started" "$LOUT" &&
+    grep -q "That needs this line in config/own-changes, and a start with it: $may\$" "$LOUT" &&
+    [ "$(cksum <"$DC1")" = "$held" ] && [ -d "$D1/session/state/modules/blockchain" ] || return 1
+  # A start of the build from before says it at once, and the command in the message helps.
+  own_lines "$may"
+  launch again31 "$D1"
+  await_line "blockchain has not the permission" 60 && await_line "logosd started" 60 || { cat "$LOUT"; return 1; }
+  # shellcheck disable=SC2046
+  for i in $(seq 1 60); do
+    "$LN" $(sed -n 's/.*runs: lcn-node \(--data-dir .* --host-ambient\)$/\1/p' "$LOUT") >/dev/null 2>&1 && break
+    sleep 1
+  done
+  lj "$D1" module start blockchain_module --instance blockchain >/dev/null
+  ready 400 || { cat "$LOUT"; return 1; }
+  stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
+  own_lines
+  run_ready quiet31 "$D1" && ! grep -q "has not the permission" "$LOUT"
+}
+if c31; then
+  pass 31 "refused before and after the stop, nothing moved; the build from before names it, and is ready with the permission given back"
+else
+  fail 31 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
+fi
+leftover
+
 # --- 19. State-preserving upgrade (state_transfers) ---------------------------
 step "check 19: lcn-node upgrade with another library and another configuration declaration"
 c19() {
   local k19 own kept t19 added=no
   k19=$(ksum "$D1") && [ -n "$k19" ] || return 1
+  # Set on the running node, and nowhere else.
+  launch set19 "$D1"
+  ready && stage --set time.update_interval=7200 && stop_run && [ "$LCODE" = 0 ] || return 1
   [ -s "$D1/session/state/modules/blockchain/spends.cbor" ] || { echo "  no spends.cbor"; return 1; }
   # The configuration binding holds the schema's text, so another comment is another
   # binding, which only a new instance can have (CONFIGURATION l.145, l.255). Another
@@ -1490,8 +1660,10 @@ c19() {
     grep -q "the configuration, after the upgrade:" "$LOUT" || return 1
   kept=$(sed -n 's/.* ctl policy show --file //p' "$LOUT" | tail -1)
   [ "$(rules_in "$kept")" = $((own + 8)) ] && [ "$(rules_in "$DC1")" = $((own + 7)) ] || return 1
-  [ "$(own_count)" = 5 ] && [ "$(grep -c -- "--contract blockchain_module --method balance" "$OWN")" = 1 ] &&
-    grep -q "does not go with the state" "$LOUT" || { own_text; return 1; }
+  [ "$(own_count)" = 6 ] && [ "$(grep -c -- "--contract blockchain_module --method balance" "$OWN")" = 1 ] &&
+    grep -q "set on the running node: blockchain_g2, time.update_interval" "$LOUT" &&
+    grep -q "declares the configuration of blockchain_g2 anew. .*: log.level, time.update_interval$" "$LOUT" ||
+    { own_text; return 1; }
   grep -q "blockchain_module: blockchain -> blockchain_g2 (state_transfers mode=move)" "$LOUT" || return 1
   [ "$(cat "$D1/session/state/modules/blockchain_g2/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g2" ] || return 1
@@ -1502,7 +1674,8 @@ c19() {
   devnet_keys "$D1" || return 1
   spend_kept || { echo "  the spend's record is lost"; return 1; }
   # The lines name `blockchain`, and hold on blockchain_g2.
-  info_refused "v3 v2 v1" && balance_refused "v3 v2" && upload_refused && level_warns blockchain_g2 || return 1
+  info_refused "v3 v2 v1" && balance_refused "v3 v2" && upload_refused && level_warns blockchain_g2 &&
+    in_force blockchain_g2 "$INTERVAL" || return 1
   stop_run && [ "$LCODE" = 0 ] && no_hosts
 }
 if c19; then
@@ -1544,7 +1717,9 @@ c20() {
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] || return 1
   launch_inner afterupg20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
   ready 400 || return 1
-  devnet_keys "$D1" && info_refused "v3 v2 v1" && [ "$(own_count)" = 5 ] || return 1
+  devnet_keys "$D1" && info_refused "v3 v2 v1" && [ "$(own_count)" = 6 ] || return 1
+  # Taken over at the first upgrade, and there after the next ones too.
+  level_warns blockchain_g4 && in_force blockchain_g4 "$INTERVAL" || return 1
   stop_run && [ "$LCODE" = 0 ] && no_hosts
 }
 if c20; then
@@ -1645,11 +1820,11 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 29); do
+for i in $(seq 1 31); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/29 passed (total $((SECONDS - T0))s)"
-[ $n = 29 ] || die "$((29 - n)) check(s) did not pass"
+echo "$n/31 passed (total $((SECONDS - T0))s)"
+[ $n = 31 ] || die "$((31 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"
