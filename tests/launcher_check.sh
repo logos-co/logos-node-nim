@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ported 23-case launcher lifecycle check suite for lcn-node L3
+# Ported 24-case launcher lifecycle check suite for lcn-node L3
 # (7 modules: storage, lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics;
 # W3-S orchestrated stop + state-preserving `lcn-node upgrade`).
 #
@@ -416,10 +416,15 @@ fi
 step "check 5: another storage package path with equal bytes"
 cp -R "$P_SPKG" "$LC/storage-copy"
 chmod -R u+w "$LC/storage-copy"
+cp "$D1/config/daemon-config.cbor" "$LC/first-config.cbor"
 launch_inner otherpath "$D1" "LCN_NODE_STORAGE_MODULE=$LC/storage-copy"
 if ready && grep -q "set again" "$LOUT" && grep -q "the storage library: .* -> $LC/storage-copy" "$LOUT" &&
   ! grep -q "changed by hand" "$LOUT" && all_ready "$D1" && stop_run && [ "$LCODE" = 0 ]; then
   cp "$D1/config/daemon-config.cbor" "$LC/copy-config.cbor"
+  # As if that lcn-node had been ended just after `daemon config set` took effect:
+  # the configuration is lcn-node's own all the same.
+  cp "$D1/session/daemon-config.cbor" "$D1/config/next-daemon-config.cbor"
+  cp "$LC/first-config.cbor" "$D1/config/daemon-config.cbor"
   if run_ready back "$D1" && grep -q "the storage library: $LC/storage-copy/.* -> " "$LOUT" &&
     ! grep -q "changed by hand" "$LOUT"; then
     newout handset
@@ -1038,6 +1043,57 @@ else
 fi
 leftover
 
+# --- 24. The operator's own rules are named when they go -----------------------
+step "check 24: a start and an upgrade name the policy rules that they replace"
+GONE="2 policy rules of your own go with it (1 allow, 1 deny)"
+c24() {
+  local own kept shown
+  own=$(rules_in "$DC1") && [ "$own" -gt 0 ] || return 1
+  # Added to the running node: logosd writes them into the same file.
+  launch rules24 "$D1"
+  ready && own_rules && stop_run && [ "$LCODE" = 0 ] || return 1
+  [ "$(rules_in "$DC1")" = $((own + 2)) ] || return 1
+  launch start24 "$D1"
+  ready && all_ready "$D1" && stop_run && [ "$LCODE" = 0 ] || return 1
+  grep "changed by hand\|policy rule\|deny rule\|own policy" "$LOUT"
+  grep -q "changed by hand" "$LOUT" && grep -qF "$GONE" "$LOUT" &&
+    grep -q "the deny rule refused may be allowed again" "$LOUT" &&
+    ! grep -q "no path differs" "$LOUT" || return 1
+  [ "$(rules_in "$DC1")" = "$own" ] || return 1
+  # The command that it names prints the rules.
+  kept=$(sed -n 's/.* ctl policy show --file //p' "$LOUT")
+  shown=$(rules_in "$kept")
+  [ "$shown" = $((own + 2)) ] || { echo "  $kept: ${shown:-no} rules"; return 1; }
+  # A rule of lcn-node's own that was taken away comes back.
+  lj "$D1" policy remove-rule --file "$DC1" --index 0 >/dev/null || return 1
+  launch back24 "$D1" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && grep -q "1 policy rule of lcn-node's, taken away by hand, comes back (1 allow)" "$LOUT" &&
+    ! grep -q "of your own" "$LOUT" && [ "$(rules_in "$DC1")" = "$own" ] || return 1
+  # Without the configuration that lcn-node set last it does not say whose they are.
+  own_rules --file "$DC1" && rm "$D1/config/daemon-config.cbor" || return 1
+  launch unknown24 "$D1" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && grep -q "2 policy rules that this build does not set go with it (1 allow, 1 deny)" "$LOUT" &&
+    grep -q "Whether it was changed by hand is not known" "$LOUT" &&
+    ! grep -q "configuration was changed by hand\|of your own" "$LOUT" || return 1
+  cmp "$D1/config/daemon-config.cbor" "$DC1" || return 1
+  # The same after such an end, by the build that had set it: put right at the start.
+  cp "$DC1" "$D1/config/next-daemon-config.cbor"
+  cp "$LC/copy-config.cbor" "$D1/config/daemon-config.cbor"
+  launch noted24 "$D1"
+  ready && stop_run && [ "$LCODE" = 0 ] || return 1
+  ! grep -q "by hand" "$LOUT" && cmp "$D1/config/daemon-config.cbor" "$DC1"
+}
+if c24; then
+  pass 24 "own rules named at a start and an upgrade, the kept copy shows them; lcn-node's own is named when it comes back"
+else
+  fail 24 "$(tail -5 "$LOUT")"
+fi
+leftover
+
 # --- 19. State-preserving upgrade (state_transfers) ---------------------------
 step "check 19: lcn-node upgrade with another library and another configuration declaration"
 c19() {
@@ -1068,10 +1124,13 @@ c19() {
   grep -q "swarm port $port on 127.0.0.1 is taken" "$LOUT" || return 1
   held_after=$(cksum <"$D1/config/daemon-config.cbor")
   [ "$held_before" = "$held_after" ] || return 1
+  own_rules --file "$DC1" || return 1
   launch_inner upgrade19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
   await_exit 400 || return 1
   cat "$LOUT"
   [ "$LCODE" = 0 ] || return 1
+  # Once: what the upgrade itself sets is not a change by hand.
+  [ "$(grep -c "changed by hand" "$LOUT")" = 1 ] && grep -qF "$GONE" "$LOUT" || return 1
   grep -q "blockchain_module: blockchain -> blockchain_g2 (state_transfers mode=move)" "$LOUT" || return 1
   [ "$(cat "$D1/session/state/modules/blockchain_g2/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g2" ] || return 1
@@ -1103,6 +1162,7 @@ c20() {
   cat "$LOUT"
   [ "$LCODE" = 1 ] || return 1
   grep -q "blockchain_g2 -> blockchain_g3 (state_transfers mode=move)" "$LOUT" || return 1
+  ! grep -q "by hand\|policy rule" "$LOUT" || return 1
   [ -f "$D1/session/state/modules/blockchain_g3/upgrade_canary.txt" ] || return 1
   # The build that made the directory is told to continue, not to start over.
   launch_inner oldbuild20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
@@ -1115,6 +1175,8 @@ c20() {
   cat "$LOUT"
   [ "$LCODE" = 0 ] || return 1
   grep -q "blockchain_g3 -> blockchain_g4 (state_transfers mode=move)" "$LOUT" || return 1
+  # The session holds what the first upgrade set, and lcn-node.json another hash.
+  ! grep -q "by hand\|policy rule" "$LOUT" || return 1
   [ "$(cat "$D1/session/state/modules/blockchain_g4/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] || return 1
   launch_inner afterupg20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
@@ -1165,11 +1227,11 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 23); do
+for i in $(seq 1 24); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/23 passed (total $((SECONDS - T0))s)"
-[ $n = 23 ] || die "$((23 - n)) check(s) did not pass"
+echo "$n/24 passed (total $((SECONDS - T0))s)"
+[ $n = 24 ] || die "$((24 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"

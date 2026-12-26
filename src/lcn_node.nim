@@ -142,6 +142,11 @@ ctl: logosctl --session-dir <data>/session LOGOSCTL-ARGS...
 reset: removes what lcn-node made in the data directory (the node's chain and
   all module state with it), after you type "reset" (--yes: without asking).
 
+The configuration is lcn-node's: every start and every upgrade sets its own again.
+A change made by hand (logosctl policy add-rule, daemon config set, on a running
+node or a stopped one) is replaced, policy rules and deny rules too. lcn-node
+says so, names the rules that go, and keeps the configuration in logs/.
+
 One data directory, one build: a directory made by another build of the
 libraries, contracts or configuration declarations is refused on `run`; run
 `lcn-node upgrade` to migrate persistent state in place, run the build that made
@@ -923,6 +928,142 @@ proc keepReplaced(n: Node, held, kind: string): string =
   except CatchableError as e:
     die("cannot keep the replaced configuration in " & path & ": " & e.msg)
 
+type HandChanges = object
+  ## What the session's configuration holds that lcn-node did not set.
+  any: bool ## it is not the one lcn-node set last
+  known: bool ## that one can still be read
+  going: seq[LcnApRule] ## policy rules that the next one does not have
+  back: seq[LcnApRule] ## lcn-node's own rules, taken away, that the next one has
+
+proc policyRules(dc: LcnDaemonConfig): seq[LcnApRule] =
+  if dc.policy.kind == LcnDcPolicyKind.Capability_authority:
+    result = dc.policy.arm_Capability_authority.rules
+
+proc without(rules, others: seq[LcnApRule]): seq[LcnApRule] =
+  ## Those of `rules` that are not among `others`.
+  proc key(r: LcnApRule): seq[byte] =
+    encode(r).valueOr:
+      die("a policy rule does not encode: " & error)
+  var known: seq[seq[byte]]
+  for r in others:
+    known.add(key(r))
+  for r in rules:
+    if key(r) notin known:
+      result.add(r)
+
+proc lastConfigPath(n: Node): string =
+  ## The configuration that lcn-node set last (`setConfig`).
+  n.dir / "config" / "daemon-config.cbor"
+
+proc nextConfigPath(n: Node): string =
+  ## The one that it is about to set.
+  n.dir / "config" / "next-daemon-config.cbor"
+
+proc readOr(path, other: string): string =
+  try:
+    readFile(path)
+  except CatchableError:
+    other
+
+proc noteSet(n: Node, held: string) =
+  ## A signal can end lcn-node just after `daemon config set` took effect: then the
+  ## session holds the next one already, and that is the one set last.
+  if fileExists(n.nextConfigPath) and readOr(n.nextConfigPath, "") == held:
+    writeAtomically(n.lastConfigPath, held)
+
+proc handChanges(n: Node, held: string, next: openArray[byte]): HandChanges =
+  ## Compares `held`, the session's configuration, with the one that lcn-node set
+  ## last. The hash in lcn-node.json does not tell: an upgrade that did not finish
+  ## has set another.
+  let heldDc = decode(LcnDaemonConfig, held.toOpenArrayByte(0, held.high)).valueOr:
+    die("the session's configuration does not decode: " & error)
+  let nextDc = decode(LcnDaemonConfig, next).valueOr:
+    die("this build's configuration does not decode: " & error)
+  result.going = policyRules(heldDc).without(policyRules(nextDc))
+  n.noteSet(held)
+  let bytes = readOr(n.lastConfigPath, "")
+  var last = decode(LcnDaemonConfig, bytes.toOpenArrayByte(0, bytes.high)).valueOr:
+    result.any = true
+    return
+  result.known = true
+  # `logosctl init` gave the first one its Runtime id.
+  last.runtime.runtime_instance_id = heldDc.runtime.runtime_instance_id
+  # Both as this build encodes them: an older one may have written other bytes.
+  proc bytesOf(dc: LcnDaemonConfig): seq[byte] =
+    encode(dc).valueOr:
+      die("the configuration does not encode")
+  result.any = bytesOf(last) != bytesOf(heldDc)
+  result.going = result.going.without(policyRules(last))
+  result.back = policyRules(last).without(policyRules(heldDc))
+  result.back = result.back.without(result.back.without(policyRules(nextDc)))
+
+proc countOf(rules: seq[LcnApRule], what: string): string =
+  ## "2 policy rules WHAT (1 allow, 1 deny)"; a `$1` in WHAT is the ending of a verb.
+  const Names: array[LcnApRuleKind, string] =
+    ["allow", "deny", "inspect", "issue", "revoke"]
+  var kinds: seq[string]
+  for k in LcnApRuleKind:
+    var count = 0
+    for r in rules:
+      if r.kind == k:
+        inc count
+    if count > 0:
+      kinds.add($count & " " & Names[k])
+  let one = rules.len == 1
+  $rules.len & (if one: " policy rule " else: " policy rules ") &
+    what % (if one: "es" else: "") & " (" & kinds.join(", ") & ")"
+
+proc sayReplaced(n: Node, h: HandChanges, kept: string) =
+  ## For `h.any`. `kept`: the name in logs/ of the configuration that is replaced.
+  if h.known:
+    say(
+      "  the configuration was changed by hand (it is not the one lcn-node set last): " &
+        "it is replaced, and kept in logs/" & kept
+    )
+  else:
+    say(
+      "  the configuration is replaced, and kept in logs/" & kept &
+        ". Whether it was changed by hand is not known: config/daemon-config.cbor, " &
+        "the one lcn-node set last, cannot be read"
+    )
+  if h.going.len > 0:
+    let whose = if h.known: "of your own" else: "that this build does not set"
+    say("  " & countOf(h.going, whose & " go$1 with it"))
+    var denies = 0
+    for r in h.going:
+      if r.kind == LcnApRuleKind.lcn_Ap_deny:
+        inc denies
+    if denies > 0:
+      say(
+        "  what the deny rule" & (if denies == 1: "" else: "s") &
+          " refused may be allowed again"
+      )
+  if h.back.len > 0:
+    let comes = if h.back.len == 1: "comes back" else: "come back"
+    say("  " & countOf(h.back, "of lcn-node's, taken away by hand, " & comes))
+  if h.going.len > 0 or h.back.len > 0:
+    say(
+      "  lcn-node sets its own policy at each start and upgrade; the rules from before: " &
+        "lcn-node" & n.dirArg & " ctl policy show --file " &
+        quoteShell(n.dir / "logs" / kept)
+    )
+
+proc setConfig(n: Node, bytes: openArray[byte], step = ""): string =
+  ## Sets the session's configuration, and returns it as logosd holds it.
+  ## `config/daemon-config.cbor` is this one only from then on, not after a refused
+  ## attempt.
+  writeAtomically(n.nextConfigPath, toStr(bytes))
+  let s = n.ctl(["daemon", "config", "set", "@" & n.nextConfigPath], 60_000, abortAt = 1)
+  if s.aborted and step.len == 0:
+    interruptedBeforeStart()
+  if s.code != 0:
+    die("logosctl daemon config set" & step & ": " & why(s))
+  try:
+    moveFile(n.nextConfigPath, n.lastConfigPath)
+  except CatchableError as e:
+    die("cannot write " & n.lastConfigPath & ": " & e.msg)
+  n.heldConfig()
+
 proc firstRun(n: Node, o: Opts): NodeConfig =
   let creating = n.dir / CreatingMarker
   writeAtomically(creating, "lcn-node first run, pid " & $getpid() & ", " & $now() & "\n")
@@ -1088,6 +1229,8 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
   let recorded = m{"configuration_blake3"}.getStr
 
   if toStr(c.bytes) == held:
+    if readOr(n.lastConfigPath, "") != held:
+      writeAtomically(n.lastConfigPath, held)
     if recorded != heldHash or kept.isNil or kept != paths:
       m["configuration_blake3"] = %heldHash
       m["paths"] = paths
@@ -1105,12 +1248,9 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
       )
 
   say("--- the configuration logosd holds differs from this build's; it is set again:")
-  if recorded != heldHash:
-    let name = n.keepReplaced(held, "replaced")
-    say(
-      "  it was changed by hand (it is not the one lcn-node set last): it is replaced, " &
-        "and kept in logs/" & name
-    )
+  let hand = n.handChanges(held, c.bytes)
+  if hand.any:
+    n.sayReplaced(hand, n.keepReplaced(held, "replaced"))
   proc heldPath(key: string): string =
     case key
     of "module_host":
@@ -1139,19 +1279,12 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
     if was != paths[key].getStr:
       say("  " & label & ": " & was & " -> " & paths[key].getStr)
       inc changed
-  if changed == 0:
+  if changed == 0 and not hand.any:
     say(
       "  no path differs: values logosd takes at each start do (grants, deadlines, " &
         "provisioned values)"
     )
-  let cfg = n.dir / "config" / "daemon-config.cbor"
-  writeAtomically(cfg, toStr(c.bytes))
-  let s = n.ctl(["daemon", "config", "set", "@" & cfg], 60_000, abortAt = 1)
-  if s.aborted:
-    interruptedBeforeStart()
-  if s.code != 0:
-    die("logosctl daemon config set: " & why(s))
-  let setBytes = n.heldConfig()
+  let setBytes = n.setConfig(c.bytes)
   n.writeDiag()
   m["configuration_blake3"] = %blake3Hex(setBytes.toOpenArrayByte(0, setBytes.high))
   m["paths"] = paths
@@ -1931,14 +2064,13 @@ proc cmdUpgrade(o: Opts) =
   if transfers.len == 0:
     say("lcn-node upgrade: all 7 modules match this build; no state_transfers needed")
     if toStr(candCfg.bytes) != held:
+      let hand = n.handChanges(held, candCfg.bytes)
       let keptName = n.keepReplaced(held, "pre-upgrade")
-      say("  the configuration before this upgrade is kept in logs/" & keptName)
-      let cfg = n.dir / "config" / "daemon-config.cbor"
-      writeAtomically(cfg, toStr(candCfg.bytes))
-      let s = n.ctl(["daemon", "config", "set", "@" & cfg], 60_000, abortAt = 1)
-      if s.code != 0:
-        die("logosctl daemon config set: " & why(s))
-      let setBytes = n.heldConfig()
+      if hand.any:
+        n.sayReplaced(hand, keptName)
+      else:
+        say("  the configuration before this upgrade is kept in logs/" & keptName)
+      let setBytes = n.setConfig(candCfg.bytes)
       n.writeDiag()
       writeAtomically(
         n.dir / JsonMarker,
@@ -1969,20 +2101,18 @@ proc cmdUpgrade(o: Opts) =
     runtimeId = runtimeId,
     genesisPath = saved.genesis,
   )
+  let hand = n.handChanges(held, upgradeCfg.bytes)
   let keptName = n.keepReplaced(held, "pre-upgrade")
-  say("  the configuration before this upgrade is kept in logs/" & keptName)
+  if hand.any:
+    n.sayReplaced(hand, keptName)
+  else:
+    say("  the configuration before this upgrade is kept in logs/" & keptName)
   say(
     "  the state is moved, not copied: the way back is a copy of " & n.session /
       "state made while the node was stopped"
   )
-  let cfgPath = n.dir / "config" / "daemon-config.cbor"
-  writeAtomically(cfgPath, toStr(upgradeCfg.bytes))
   say("--- applying upgrade daemon-config.cbor via logosctl daemon config set")
-  let setRes = n.ctl(["daemon", "config", "set", "@" & cfgPath], 60_000, abortAt = 1)
-  if setRes.aborted:
-    interruptedBeforeStart()
-  if setRes.code != 0:
-    die("logosctl daemon config set: " & why(setRes))
+  discard n.setConfig(upgradeCfg.bytes)
 
   let t0 = getMonoTime()
   var lg = startLogosd(n)
@@ -2033,12 +2163,13 @@ proc cmdUpgrade(o: Opts) =
     runtimeId = runtimeId,
     genesisPath = saved.genesis,
   )
-  writeAtomically(cfgPath, toStr(cleanCfg.bytes))
-  let clearRes = n.ctl(["daemon", "config", "set", "@" & cfgPath], 60_000, abortAt = 1)
-  if clearRes.code != 0:
-    die("logosctl daemon config set (post-upgrade cleanup): " & why(clearRes))
-
-  let heldAfter = n.heldConfig()
+  # Somebody may have changed it while logosd ran for the upgrade.
+  let ran = n.heldConfig(abortAt = 0)
+  let handAfter = n.handChanges(ran, cleanCfg.bytes)
+  if handAfter.any:
+    say("--- the configuration, after the upgrade:")
+    n.sayReplaced(handAfter, n.keepReplaced(ran, "replaced"))
+  let heldAfter = n.setConfig(cleanCfg.bytes, " (post-upgrade cleanup)")
   n.writeDiag()
   writeAtomically(
     n.dir / JsonMarker,

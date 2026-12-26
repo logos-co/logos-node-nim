@@ -52,6 +52,12 @@ A rule covers one contract, so an interface that a module implements has rules o
 
 On `blockchain` the CLI holds every policy class of the `policy-classes.json` in the module's package, under contracts v3, v2 and v1: `chain-read`, `node-status`, `wallet-read`, `spend`, `keys` and `pow-mining` (`pow_start_mining`, `pow_stop_mining`; v3 only). `spend`, `keys` and `pow-mining` are for local subjects only (`"remote": "never"`). On `storage` it holds the whole contract, the administrative `name_publish` and `name_stop_publishing` among it. The flake check `policy` evaluates the launcher's rules for each of them.
 
+### Your own changes to the configuration
+
+**The configuration is `lcn-node`'s: every start and every `lcn-node upgrade` sets its own again.** What you change by hand holds until then, whether you change the running node (`lcn-node ctl policy add-rule`) or the file of a stopped one (`--file`, `lcn-node ctl daemon config set`). Policy rules of your own go too, and what a deny rule of yours refused may then be allowed again.
+
+`lcn-node` says when that happens and how many of your rules go, and keeps the replaced configuration: `logs/replaced-configuration-<time>.cbor` at a start, `logs/pre-upgrade-configuration-<time>.cbor` at an upgrade. `lcn-node ctl policy show --file FILE` prints the rules in one.
+
 ### Commands
 
 - `lcn-node [run]` — Configure if new, start all 7 modules, stay in the foreground (`--data-dir DIR`, `--network devnet|testnet-0.4`, `--startup-timeout SEC`, `--blockchain-port PORT`, `--blend-port PORT`, `--metrics-port PORT`, `--genesis FILE`).
@@ -159,7 +165,7 @@ nix build .#checks.x86_64-linux.e2e-packaged --no-update-lock-file
 # The launcher's policy: who may call the operator-only methods of blockchain and storage
 nix build .#checks.x86_64-linux.policy --no-update-lock-file
 
-# 23-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
+# 24-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file
 
 # Static linking (mobile plan M2.1): the Rust SDK's meter_module and the C++ SDK's template
