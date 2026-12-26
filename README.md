@@ -56,7 +56,7 @@ On `blockchain` the CLI holds every policy class of the `policy-classes.json` in
 
 **The configuration is `lcn-node`'s: every start and every `lcn-node upgrade` sets its own again.** What you change by hand holds until then, whether you change the running node (`lcn-node ctl policy add-rule`) or the file of a stopped one (`--file`, `lcn-node ctl daemon config set`). Policy rules of your own go too, and what a deny rule of yours refused may then be allowed again.
 
-`lcn-node ctl policy add-rule` reminds you of it. At the start or upgrade `lcn-node` says how many of your rules go, and keeps the replaced configuration: `logs/replaced-configuration-<time>.cbor` at a start, `logs/pre-upgrade-configuration-<time>.cbor` at an upgrade. `lcn-node ctl policy show --file FILE` prints the rules in one.
+`lcn-node ctl` reminds you of it at `policy add-rule`, `policy remove-rule`, `policy replace` and `daemon config set`. At the start or upgrade `lcn-node` says how many of your rules go, and keeps the replaced configuration: `logs/replaced-configuration-<time>.cbor` at a start, `logs/pre-upgrade-configuration-<time>.cbor` at an upgrade. What you change while `logosd` runs for an upgrade is kept too, under the first name. `lcn-node ctl policy show --file FILE` prints the rules in one.
 
 ### Commands
 

@@ -430,8 +430,10 @@ if ready && grep -q "set again" "$LOUT" && grep -q "the storage library: .* -> $
     newout handset
     "$LN" --data-dir "$D1" ctl daemon config set "@$LC/copy-config.cbor" >"$LOUT" 2>&1
     cat "$LOUT"
+    handset=$LOUT
     launch afterhand "$D1"
-    if ready && grep -q "changed by hand" "$LOUT" &&
+    if ready && grep -q "a change to the configuration holds until" "$handset" &&
+      grep -q "changed by hand" "$LOUT" &&
       grep -q "the storage library: $LC/storage-copy/.* -> " "$LOUT" && all_ready "$D1" &&
       stop_run && [ "$LCODE" = 0 ]; then
       kept=$(ls "$D1"/logs/replaced-configuration-*.cbor 2>/dev/null | head -1)
@@ -1071,12 +1073,13 @@ c24() {
   kept=$(sed -n 's/.* ctl policy show --file //p' "$LOUT")
   shown=$(rules_in "$kept")
   [ "$shown" = $((own + 2)) ] || { echo "  $kept: ${shown:-no} rules"; return 1; }
-  # A rule of lcn-node's own that was taken away comes back.
+  # A rule of lcn-node's own that was taken away comes back. (One that was changed
+  # is the same to the launcher: the rule that it set is not there.)
   lj "$D1" policy remove-rule --file "$DC1" --index 0 >/dev/null || return 1
   launch back24 "$D1" upgrade
   await_exit 120
   cat "$LOUT"
-  [ "$LCODE" = 0 ] && grep -q "1 policy rule of lcn-node's, taken away by hand, comes back (1 allow)" "$LOUT" &&
+  [ "$LCODE" = 0 ] && grep -q "1 policy rule of lcn-node's, changed or taken away by hand, comes back (1 allow)" "$LOUT" &&
     ! grep -q "of your own" "$LOUT" && [ "$(rules_in "$DC1")" = "$own" ] || return 1
   # Without the configuration that lcn-node set last it does not say whose they are.
   own_rules "--file=$DC1" 2>"$LC/ctl24.err" && rm "$D1/config/daemon-config.cbor" || return 1
@@ -1105,7 +1108,7 @@ leftover
 # --- 19. State-preserving upgrade (state_transfers) ---------------------------
 step "check 19: lcn-node upgrade with another library and another configuration declaration"
 c19() {
-  local k19
+  local k19 own kept t19 added=no
   k19=$(ksum "$D1") && [ -n "$k19" ] || return 1
   [ -s "$D1/session/state/modules/blockchain/spends.cbor" ] || { echo "  no spends.cbor"; return 1; }
   # The configuration binding holds the schema's text, so another comment is another
@@ -1132,13 +1135,28 @@ c19() {
   grep -q "swarm port $port on 127.0.0.1 is taken" "$LOUT" || return 1
   held_after=$(cksum <"$D1/config/daemon-config.cbor")
   [ "$held_before" = "$held_after" ] || return 1
+  own=$(rules_in "$DC1") && [ "$own" -gt 0 ] || return 1
   own_rules --file "$DC1" || return 1
   launch_inner upgrade19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
+  # And the same rules again, to the logosd that runs for the upgrade.
+  t19=$SECONDS
+  while kill -0 "$LPID" 2>/dev/null && [ $((SECONDS - t19)) -lt 300 ]; do
+    if grep -q "logosd started" "$LOUT" && own_rules >/dev/null 2>&1; then
+      added=yes
+      break
+    fi
+    sleep 0.2
+  done
+  echo "  rules added to the upgrade's logosd: $added, $((SECONDS - t19)) s after its start"
   await_exit 400 || return 1
   cat "$LOUT"
-  [ "$LCODE" = 0 ] || return 1
-  # Once: what the upgrade itself sets is not a change by hand.
-  [ "$(grep -c "changed by hand" "$LOUT")" = 1 ] && grep -qF "$GONE" "$LOUT" || return 1
+  [ "$LCODE" = 0 ] && [ "$added" = yes ] || return 1
+  # Both are named, each at its set. (Check 20: what an upgrade itself sets is not
+  # a change by hand.)
+  [ "$(grep -c "changed by hand" "$LOUT")" = 2 ] && [ "$(grep -cF "$GONE" "$LOUT")" = 2 ] &&
+    grep -q "the configuration, after the upgrade:" "$LOUT" || return 1
+  kept=$(sed -n 's/.* ctl policy show --file //p' "$LOUT" | tail -1)
+  [ "$(rules_in "$kept")" = $((own + 2)) ] && [ "$(rules_in "$DC1")" = "$own" ] || return 1
   grep -q "blockchain_module: blockchain -> blockchain_g2 (state_transfers mode=move)" "$LOUT" || return 1
   [ "$(cat "$D1/session/state/modules/blockchain_g2/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g2" ] || return 1

@@ -934,14 +934,15 @@ type HandChanges = object
   any: bool ## it is not the one lcn-node set last
   known: bool ## that one can still be read
   going: seq[LcnApRule] ## policy rules that the next one does not have
-  back: seq[LcnApRule] ## lcn-node's own rules, taken away, that the next one has
+  back: seq[LcnApRule] ## lcn-node's own rules, changed or taken away, that the next one has
 
 proc policyRules(dc: LcnDaemonConfig): seq[LcnApRule] =
   if dc.policy.kind == LcnDcPolicyKind.Capability_authority:
     result = dc.policy.arm_Capability_authority.rules
 
 proc without(rules, others: seq[LcnApRule]): seq[LcnApRule] =
-  ## Those of `rules` that are not among `others`.
+  ## Those of `rules` that are not among `others`, each once: logosd holds a rule
+  ## that stands twice in the file once.
   proc key(r: LcnApRule): seq[byte] =
     encode(r).valueOr:
       die("a policy rule does not encode: " & error)
@@ -949,7 +950,9 @@ proc without(rules, others: seq[LcnApRule]): seq[LcnApRule] =
   for r in others:
     known.add(key(r))
   for r in rules:
-    if key(r) notin known:
+    let k = key(r)
+    if k notin known:
+      known.add(k)
       result.add(r)
 
 proc lastConfigPath(n: Node): string =
@@ -1041,7 +1044,7 @@ proc sayReplaced(n: Node, h: HandChanges, kept: string) =
       )
   if h.back.len > 0:
     let comes = if h.back.len == 1: "comes back" else: "come back"
-    say("  " & countOf(h.back, "of lcn-node's, taken away by hand, " & comes))
+    say("  " & countOf(h.back, "of lcn-node's, changed or taken away by hand, " & comes))
   if h.going.len > 0 or h.back.len > 0:
     say(
       "  lcn-node sets its own policy at each start and upgrade; the rules from before: " &
@@ -2205,14 +2208,17 @@ proc cmdStop(o: Opts) =
   quit(if lg.ended and clean: 0 else: 1)
 
 proc sayHowLong(n: Node, args: seq[string]) =
-  ## Before `logosctl` changes this node's policy: how long that holds. On stderr:
-  ## the answer on stdout is `logosctl`'s alone.
+  ## Before `logosctl` changes this node's policy or replaces its configuration: how
+  ## long that holds. On stderr: the answer on stdout is `logosctl`'s alone.
   # Read as `logosctl` reads it (`--file FILE`, `--file=FILE`); what it refuses
   # changes nothing.
   let line = parseLine(args).valueOr:
     return
-  if line.path notin ["policy add-rule", "policy remove-rule", "policy replace"]:
-    return
+  let what =
+    case line.path
+    of "policy add-rule", "policy remove-rule", "policy replace": "policy"
+    of "daemon config set": "configuration"
+    else: return
   for file in line.opts.getOrDefault("file"):
     # Another file, such as a copy in logs/, is not what the node runs on.
     try:
@@ -2222,8 +2228,8 @@ proc sayHowLong(n: Node, args: seq[string]) =
       return
   try:
     stderr.writeLine(
-      "lcn-node: a change to the policy holds until this node's next start or upgrade: " &
-        "lcn-node sets its own policy then, and keeps the replaced one in logs/"
+      "lcn-node: a change to the " & what & " holds until this node's next start or " &
+        "upgrade: lcn-node sets its own " & what & " then, and keeps the replaced one in logs/"
     )
     stderr.flushFile()
   except IOError:
