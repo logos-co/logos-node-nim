@@ -1,0 +1,1011 @@
+## The operator's own rules and settings, `<data-dir>/config/own-changes`
+## [IMPL-DECISION G1426]: the file, what the names in it mean, and the way back from
+## a rule of the running node to a line.
+##
+## A line is one `logosctl` command, `policy add-rule` or `daemon config
+## module-config`, without the file it works on. lcn-node sets its own configuration
+## at each start and upgrade and has `logosctl` run the lines on it.
+##
+## - **Names.** Each name that lcn-node ever gave to one of its modules' instances
+##   means the present one: `storage` and `storage_g2` are `storage_g3` when that one
+##   runs. A contract is named by its module or its interface, and lcn-node puts this
+##   build's file in.
+## - **A deny on a module that serves several versions of its contract** is a rule for
+##   each: a route to an older version is another route. An allow is for the current
+##   version alone.
+## - **A line that names what this build does not have is a fault.** `logosctl` and
+##   logosd take most of those without a word, and the rule then does nothing.
+##
+## Nothing here starts a program: `lcn_node.nim` runs the commands.
+
+import std/[algorithm, json, os, posix, sequtils, sets, strutils, tables]
+import results
+import logos_sdk_common/cbor
+import logos_core/durable
+import logos_daemon/[config, ctlhelpers, ctloptions]
+from logos_core/authority/scopes import caContractInfo, rcContractInfo
+from logos_core/loader/contract import LoaderInstanceId, LoaderModuleName
+from logos_core/orchestration/settings import OrchestratorModule
+from logos_core/runtime/authscopes import AuthorityModule
+import ./nodelib
+
+const
+  OwnChangesName* = "own-changes"
+  AddRule* = "policy add-rule"
+  ModuleConfig* = "daemon config module-config"
+  TakenMark* = "# taken over by lcn-node"
+  MaxOwnBytes = 1_048_576
+
+  NewOwnChanges* = """# lcn-node: your own rules and settings for this node.
+#
+# lcn-node sets its own configuration at each start and each upgrade. Then it has logosctl run the lines of
+# this file on it. One command for each line. Words are split at blanks, and quotes are not read:
+#
+#   policy add-rule --kind deny --subject-instance lcn_call --action call --contract storage_module --method upload_file --provider storage
+#   daemon config module-config blockchain --set log.level=warn
+#
+# Write the names that you see. "storage" is the present instance, also after an upgrade has made it storage_g2.
+# "storage_module" is the contract that this build has.
+#
+#   a value with a blank:      --set some.key="two\u0020words"
+#   a key with a dot in it:    --patch-json {"some":{"a.b":1}}
+#
+# "lcn-node changes" checks the file, also while the node runs. A line that names something this build does not
+# have stops the start. Put # before it to start without it.
+#
+# lcn-node adds lines at the end: a deny rule that was set on the running node with "lcn-node ctl". It changes
+# no line of yours.
+"""
+
+# Options of a rule, by what their value names. A new option of `logosctl` must be put
+# in one of these, or the build ends here: one that names an instance and passes as
+# typed would mean nothing after an upgrade.
+const
+  InstanceOptions =
+    ["subject-instance", "recipient-instance", "target-instance", "provider-instance"]
+  ModuleOptions =
+    ["subject-module", "recipient-module", "target-module", "module", "provider-module"]
+  AbsentOptions = [
+    "subject-package", "recipient-package", "target-package", "package",
+    "provider-package", "subject-signer", "recipient-signer", "target-signer",
+    "provider-signer", "host-group",
+  ]
+  ElsewhereOptions = [
+    "subject-runtime", "recipient-runtime", "target-runtime", "remote-runtime",
+    "address", "profile", "server-name", "admission-listener", "admission-provider",
+  ]
+  DeclOptions = ["method", "event", "publish-event", "subscribe-event"]
+  FileOptions = ["interface", "supporting", "extends"]
+  TypedLists = ["action", "mode", "placement"]
+  TypedOptions = [
+    "kind", "effect", "scope", "deny-code", "code", "ttl", "validity-ms",
+    "target-literal", "net-listen", "net-outbound", "process-spawn", "resources",
+    "display", "permission", "fs-read", "fs-write",
+  ]
+  ApartOptions = ["contract", "provider"] ## each has its own reading
+  NotInTheFile = ["file", "merge-into-existing"]
+
+static:
+  for rows in [@RuleRows, @ScopeRows]:
+    for r in rows:
+      for x in r.one & r.many:
+        doAssert x in InstanceOptions or x in ModuleOptions or x in AbsentOptions or
+          x in ElsewhereOptions or x in DeclOptions or x in FileOptions or
+          x in TypedLists or x in TypedOptions or x in ApartOptions,
+          "ownchanges.nim does not know logosctl's --" & x
+
+# What the names mean ---------------------------------------------------------------------
+
+type
+  ModuleContract* = object ## A contract that a build's modules provide.
+    name*: string ## what a line calls it: its module, or the interface
+    version*: string ## `v3`, where the module provides several versions
+    args*: seq[string] ## the options that give `logosctl` this one
+    described*: string
+      ## the module's description with its earlier contracts, for `--include-extends`
+    names*: ResolvedContract
+
+  NamedInstance* = object
+    base*, module*: string
+    present*: string ## `base`, or its present generation `base_gN`
+
+  NodeNames* = object ## What a line can name, in one build and one node.
+    instances*: seq[NamedInstance]
+    contracts*: seq[ModuleContract]
+      ## the versions of one module follow each other, the current one first
+
+  Meaning* = object ## What a line gives, in one build and one node.
+    faults*: seq[string]
+    commands*: seq[seq[string]] ## what `logosctl` runs, without the file
+    kind*: string ## the rule's kind; empty for a setting
+    renamed*: seq[(string, string)] ## an instance as typed, and the present one
+    notes*: seq[string]
+    unchecked*: seq[string] ## what nobody on this node can check
+    current*: string ## the module whose current contract an allow or an issue rule means
+    keys*: seq[string] ## the keys that a setting changes
+    deliveryState*, control*: bool
+      ## a deny that can hide from lcn-node that the node is ready
+    forControl*: bool ## it gives something to `logosctl`, or decides on remote trust
+
+  OwnLine* = object
+    number*: int
+    text*: string
+    taken*: bool ## lcn-node wrote it
+
+const Fixed = [
+  # The system's instances with their modules, which every node has.
+  (OrchestratorInstance, OrchestratorModule),
+  (AuthorityInstance, AuthorityModule),
+  (config.CtlInstance, CtlModule),
+  (config.CliInstance, CliModule),
+  (LoaderInstanceId, LoaderModuleName),
+]
+
+proc namedInstances*(n: InstanceNames): seq[NamedInstance] =
+  for (base, module, present) in [
+    (StorageInstance, StorageModule, n.storage),
+    (LezRlnInstance, LezRlnModule, n.lezRln),
+    (RlnInstance, RlnModule, n.rln),
+    (MembershipAllocInstance, MembershipAllocModule, n.membershipAlloc),
+    (DeliveryInstance, DeliveryModule, n.delivery),
+    (BlockchainInstance, BlockchainModule, n.blockchain),
+    (OpenmetricsInstance, OpenmetricsModule, n.openmetrics),
+  ]:
+    result.add(NamedInstance(base: base, module: module, present: present))
+
+proc blockchainVersions(share: string): Result[seq[(string, string)], string] =
+  ## The versions of `policy-classes.json` with their files, the newest first.
+  var found: seq[(int, string, string)]
+  try:
+    for version, file in parseFile(share / "policy-classes.json")["contracts"]:
+      found.add((parseInt(version[1 .. ^1]), version, share / file.getStr))
+  except CatchableError as e:
+    return err(share / "policy-classes.json" & ": " & e.msg)
+  found.sort(order = SortOrder.Descending)
+  ok(found.mapIt((it[1], it[2])))
+
+proc moduleContracts*(p: NodePaths, whole = true): Result[seq[ModuleContract], string] =
+  ## Every contract of the seven modules' packages. `whole` false: one that cannot be
+  ## read is left out, for packages of another build.
+  var found: seq[ModuleContract]
+  proc add(
+      name, version, path: string, interfaces: seq[string], described = ""
+  ): Result[void, string] =
+    let names = resolveContractSpec("@" & path, interfaces).valueOr:
+      return
+        if whole:
+          err(error)
+        else:
+          ok()
+    var args = @["--contract=@" & path]
+    for i in interfaces:
+      args.add("--interface=" & i)
+    found.add(
+      ModuleContract(
+        name: name, version: version, args: args, described: described, names: names
+      )
+    )
+    ok()
+
+  let (fetch, metrics) = (p.storageFetchCddl, p.metricsSourceCddl)
+  ?add(StorageModule, "", p.storagePackage / "storage_module.cddl", @[fetch, metrics])
+  ?add(LezRlnModule, "", p.lezRlnPackage / "lez_rln_module.cddl", @[])
+  ?add(RlnModule, "", p.rlnPackage / "rln_module.cddl", @[])
+  ?add(
+    MembershipAllocModule,
+    "",
+    p.membershipAllocPackage / "membership_allocation_client_module.cddl",
+    @[],
+  )
+  ?add(DeliveryModule, "", p.deliveryPackage / "delivery_module.cddl", @[metrics])
+  let share = p.blockchainPackage / "share" / "logos-blockchain-module"
+  let versions = blockchainVersions(share)
+  if versions.isErr and whole:
+    return err(versions.error)
+  for i, (version, path) in versions.get(@[]):
+    let its =
+      if "_implements" in readFile(path):
+        @[metrics]
+      else:
+        @[]
+    ?add(
+      BlockchainModule,
+      version,
+      path,
+      its,
+      if i == 0:
+        share / "blockchain_module.lcnbd"
+      else:
+        "",
+    )
+  ?add(OpenmetricsModule, "", p.openmetricsPackage / "openmetrics_module.cddl", @[])
+  ?add("lcn.storage_fetch", "", fetch, @[])
+  ?add("lcn.metrics_source", "", metrics, @[])
+  ok(found)
+
+func called*(c: ModuleContract): string =
+  ## What a line calls exactly this one.
+  if c.version.len > 0:
+    c.name & ":" & c.version
+  else:
+    c.name
+
+func isHex(s: string, digits: int): bool =
+  s.len == digits and s.allCharsInSet(HexDigits)
+
+func generation(base, name: string): int =
+  ## 1 for `base`, N for `base_gN`, else 0.
+  if name == base:
+    return 1
+  if not name.startsWith(base & "_g"):
+    return 0
+  let n = name[base.len + 2 .. ^1]
+  if n.len in 1 .. 6 and n.allCharsInSet(Digits) and n[0] != '0':
+    let g =
+      try:
+        parseInt(n)
+      except ValueError:
+        0
+    if g >= 2:
+      return g
+  0
+
+proc listed(xs: seq[string], last = " and "): string =
+  if xs.len < 2:
+    xs.join("")
+  else:
+    xs[0 ..^ 2].join(", ") & last & xs[^1]
+
+proc present*(names: NodeNames, word: string): Result[string, string] =
+  ## The instance that `word` means now.
+  for x in names.instances:
+    let g = generation(x.base, word)
+    if g == 0:
+      continue
+    if g > generation(x.base, x.present):
+      return err("there is no " & word & " yet: this node has " & x.present)
+    return ok(x.present)
+  for (instance, _) in Fixed:
+    if word == instance:
+      return ok(word)
+  err(
+    "this node has no instance \"" & word & "\": it has " &
+      listed(names.instances.mapIt(it.present) & Fixed.mapIt(it[0]))
+  )
+
+proc hasModule(names: NodeNames, word: string): Result[void, string] =
+  if names.instances.anyIt(it.module == word) or Fixed.anyIt(it[1] == word):
+    return ok()
+  err("this node has no module \"" & word & "\"")
+
+proc namesOf(root: seq[byte], names: Table[string, seq[byte]]): string =
+  ## The shortest name of a method or an event, by its root.
+  for name, its in names:
+    if its == root and (
+      result.len == 0 or name.len < result.len or
+      (name.len == result.len and name < result)
+    ):
+      result = name
+
+proc hexBytes(s: string): seq[byte] =
+  for i in countup(0, s.high - 1, 2):
+    result.add(byte(fromHex[int](s[i .. i + 1])))
+
+proc versions(names: NodeNames, module: string): seq[ModuleContract] =
+  names.contracts.filterIt(it.name == module)
+
+proc contractsFor(
+    names: NodeNames, word: string
+): Result[(seq[ModuleContract], bool), string] =
+  ## The contracts that `word` names, and whether it names one version exactly.
+  if isHex(word, 64):
+    for c in names.contracts:
+      if hexOf(c.names.root) == word.toLowerAscii:
+        return err("write --contract " & c.called & ", not its root: a name lasts")
+    return err("no contract of this build has the root " & word)
+  if word.startsWith("@"):
+    return err(
+      "write the module or the interface after --contract, not a file: lcn-node " &
+        "puts this build's file in"
+    )
+  let colon = word.find(':')
+  let name = (if colon < 0: word else: word[0 ..< colon])
+  let its = names.versions(name)
+  if its.len == 0:
+    return err(
+      "this build has no contract \"" & name & "\": it has " &
+        listed(names.contracts.mapIt(it.name).deduplicate(isSorted = true)) &
+        ", runtime-control and capability-authority"
+    )
+  if colon < 0:
+    return ok((its, its.len == 1))
+  for c in its:
+    if c.version.len > 0 and c.called == word:
+      return ok((@[c], true))
+  err(
+    if its[0].version.len == 0:
+      name & " has one version in this build: write --contract " & name
+    else:
+      "this build has no " & word & ": it has " & listed(its.mapIt(it.called))
+  )
+
+# A line ----------------------------------------------------------------------------------
+
+proc ownLines*(text: string): seq[OwnLine] =
+  var taken = false ## in a block of lcn-node's, which an empty line ends
+  for i, raw in text.splitLines.toSeq:
+    let line = raw.strip
+    if line.len == 0:
+      taken = false
+      continue
+    if line.startsWith("#"):
+      taken = taken or line.startsWith(TakenMark)
+      continue
+    result.add(OwnLine(number: i + 1, text: line, taken: taken))
+
+func parts(values: seq[string]): seq[string] =
+  ## The values of an option that takes `a,b` and may be repeated.
+  for v in values:
+    for x in v.split(','):
+      if x.strip.len > 0:
+        result.add(x.strip)
+
+func argsOf(
+    path: seq[string], opts: Table[string, seq[string]], flags: HashSet[string]
+): seq[string] =
+  ## One form for one meaning: lines that say the same give the same words.
+  result = path
+  for name in opts.keys.toSeq.sorted:
+    for value in opts.getOrDefault(name):
+      result.add("--" & name & "=" & value)
+  for name in flags.toSeq.sorted:
+    result.add("--" & name)
+
+proc subjectHas(
+    opts: Table[string, seq[string]], flags: HashSet[string], instance, module: string
+): bool =
+  "subject-any" in flags or instance in opts.getOrDefault("subject-instance") or
+    module in opts.getOrDefault("subject-module")
+
+proc declsIn(c: ModuleContract, option: string): Table[string, seq[byte]] =
+  if option == "method": c.names.methods else: c.names.events
+
+proc checkDecls(
+    names: NodeNames,
+    its: seq[ModuleContract],
+    opts: Table[string, seq[string]],
+    m: var Meaning,
+): seq[Table[string, seq[string]]] =
+  ## For each of the contracts `its`: the methods and events of the line that it
+  ## has. One that none of them has is a fault.
+  result.setLen(its.len)
+  for option in DeclOptions:
+    let what = if option == "method": "method" else: "event"
+    for x in opts.getOrDefault(option):
+      if isHex(x, 64):
+        let root = hexBytes(x)
+        var name = ""
+        for c in names.contracts:
+          if name.len == 0:
+            name = namesOf(root, c.declsIn(option))
+        m.faults.add(
+          if name.len > 0:
+            "write --" & option & " " & name & ", not its root"
+          else:
+            "no contract of this build has a " & what & " with the root " & x
+        )
+        continue
+      var found = false
+      var other = ""
+      for i, c in its:
+        let root = c.declsIn(option).getOrDefault(x)
+        if x in c.declsIn(option) and root.len == 0:
+          m.faults.add(
+            c.called & " declares \"" & x &
+              "\" more than once: write it with its namespace"
+          )
+          found = true
+        elif root.len > 0 and root in c.names.inInterface:
+          for y in names.contracts:
+            if y.names.root == c.names.inInterface.getOrDefault(root):
+              other = y.called
+        elif root.len > 0:
+          found = true
+          result[i].mgetOrPut(option, @[]).add(x)
+      if not found:
+        m.faults.add(
+          if other.len > 0:
+            what & " \"" & x & "\" belongs to the interface " & other &
+              ": write --contract " & other
+          else:
+            its.mapIt(it.called).listed & (if its.len == 1: " has" else: " have") &
+              " no " & what & " \"" & x & "\" in this build"
+        )
+
+proc rule(names: NodeNames, line: Line, m: var Meaning) =
+  if line.words.len > 2:
+    m.faults.add(
+      "a rule is written as options here, and \"" & line.words[2] & "\" is not one"
+    )
+    return
+  var opts = line.opts
+  var flags = line.flags
+  proc one(name, other: string): string =
+    opts.getOrDefault(name, opts.getOrDefault(other, @[""]))[0]
+
+  m.kind = one("kind", "effect")
+  if m.kind.len == 0:
+    m.kind = "allow"
+  var scope = one("scope", "scope")
+  if scope.len == 0:
+    scope = if "admission" in flags: "admission" else: "provider-access"
+  holdsRule(line, m.kind, scope, []).isOkOr:
+    m.faults.add(error)
+    return
+  if scope notin ScopeRows.mapIt(it.path):
+    return
+
+  template instances(option: string) =
+    var now: seq[string]
+    for x in opts.getOrDefault(option).parts:
+      let its = names.present(x)
+      if its.isErr:
+        m.faults.add(its.error)
+        continue
+      now.add(its.get)
+      if its.get != x and (x, its.get) notin m.renamed:
+        m.renamed.add((x, its.get))
+    if option in opts:
+      opts[option] = @[now.deduplicate.sorted.join(",")]
+
+  for option in InstanceOptions:
+    instances(option)
+  if scope == "provider-access":
+    # `logosctl` takes `--provider` for `--provider-instance` in this scope alone.
+    if "provider" in opts:
+      opts["provider-instance"] =
+        opts.getOrDefault("provider-instance") & opts["provider"]
+      opts.del("provider")
+      instances("provider-instance")
+  for option in ModuleOptions:
+    if option in opts:
+      for x in opts[option].parts:
+        names.hasModule(x).isOkOr:
+          m.faults.add(error)
+      opts[option] = @[opts[option].parts.deduplicate.sorted.join(",")]
+  for option in AbsentOptions:
+    if option in opts:
+      m.faults.add(
+        "--" & option & " matches nothing: no module of this node comes from an " &
+          "installed package, and it has no host group"
+      )
+  for option in FileOptions:
+    if option in opts:
+      m.faults.add("leave --" & option & " out: lcn-node puts the contract's files in")
+  for option in ElsewhereOptions:
+    if option in opts:
+      m.unchecked.add(
+        "not checked: --" & option & " names another Runtime or an address"
+      )
+      break
+  for x in opts.getOrDefault("permission"):
+    if "=@" in x:
+      m.faults.add("a file has no place in a line: --permission " & x)
+  for option in TypedLists:
+    if option in opts:
+      opts[option] = @[opts[option].parts.deduplicate.sorted.join(",")]
+  for option in DeclOptions:
+    if option in opts:
+      opts[option] = opts[option].parts.deduplicate.sorted
+
+  let actions = opts.getOrDefault("action").parts
+  let methods = opts.getOrDefault("method")
+  if m.kind in ["allow", "issue"]:
+    m.forControl =
+      subjectHas(opts, flags, config.CtlInstance, CtlModule) or
+      (scope == "remote-trust" and (actions.len == 0 or "provision" in actions))
+  if m.kind == "deny":
+    m.control =
+      scope == "runtime-control" and "remote-runtime" notin opts and "event" notin opts and
+      subjectHas(opts, flags, config.CtlInstance, CtlModule) and
+      (methods.len == 0 or "list_modules" in methods or "get_readiness" in methods)
+
+  template command(changed: Table[string, seq[string]], contract: seq[string]) =
+    block:
+      var all = opts
+      all.del("contract")
+      all.del("effect")
+      all["kind"] = @[m.kind]
+      for name, values in changed:
+        all[name] = values
+      for option in DeclOptions:
+        if option in all:
+          all[option] = @[all[option].join(",")]
+      m.commands.add(argsOf(line.words & contract, all, flags))
+
+  let word = opts.getOrDefault("contract", @[""])[0]
+  if scope != "provider-access" or
+      word in ["", "runtime-control", "capability-authority"]:
+    for option in DeclOptions:
+      for x in opts.getOrDefault(option):
+        if isHex(x, 64):
+          let name = block:
+            let (rc, ca) = (rcContractInfo(), caContractInfo())
+            let root = hexBytes(x)
+            var its = ""
+            for t in [rc.methods, rc.events, ca.methods, ca.events]:
+              for known, r in t:
+                if @r == root:
+                  its = known
+            its
+          m.faults.add(
+            "write the name" & (if name.len > 0: " " & name else: "") & ", not the root " &
+              x
+          )
+    command(
+      initTable[string, seq[string]](),
+      if word.len > 0:
+        @["--contract=" & word]
+      else:
+        @[],
+    )
+    return
+
+  var (its, exact) = names.contractsFor(word).valueOr:
+    m.faults.add(error)
+    return
+  let earlier = names.versions(its[0].name)
+  let extends = "include-extends" in flags
+  if extends and exact:
+    m.faults.add(
+      "--include-extends goes with a module that provides several versions, and then " &
+        "without a version after --contract"
+    )
+  if m.kind != "deny":
+    if its.len > 1:
+      m.current = its[0].name
+      if not extends:
+        m.notes.add(
+          its[0].name & ": " & its[0].version & " alone, its current version (" &
+            its[1 .. ^1].mapIt(it.version).listed & " are others)"
+        )
+    its.setLen(1)
+  else:
+    # lcn-node writes a rule for each version, also for a method that one lacks.
+    flags.excl("include-extends")
+    if exact and earlier.len > 1:
+      let open = earlier.filterIt(it.version != its[0].version)
+      m.notes.add(
+        "only " & its[0].called & ": " & open.mapIt(it.version).listed & " stay open"
+      )
+
+  let decls = names.checkDecls(its, opts, m)
+  # The provider must have the contract.
+  for option in ["provider-instance", "provider-module"]:
+    for x in opts.getOrDefault(option).parts:
+      for i in names.instances:
+        if x notin [i.present, i.module]:
+          continue
+        var offers = its.anyIt(it.name == i.module)
+        for c in names.versions(i.module):
+          for root in c.names.inInterface.values:
+            if its.anyIt(it.names.root == root):
+              offers = true
+        if not offers:
+          m.faults.add(x & " does not provide " & its[0].name)
+      if Fixed.anyIt(x in [it[0], it[1]]):
+        m.faults.add(x & " does not provide " & its[0].name)
+  if m.faults.len > 0:
+    return
+
+  if m.kind == "deny" and its[0].name == DeliveryModule:
+    m.deliveryState =
+      subjectHas(opts, flags, config.CliInstance, CliModule) and
+      (methods.len == 0 or methods.anyIt(it.endsWith("node_state"))) and actions.len > 0
+  let given = DeclOptions.filterIt(it in opts)
+  var without: seq[string]
+  for i, c in its:
+    var changed: Table[string, seq[string]]
+    for option in given:
+      changed[option] = decls[i].getOrDefault(option)
+    let empty = given.filterIt(changed[it].len == 0)
+    if empty.len > 0:
+      if empty.len < given.len:
+        # A list that is left out means all of them.
+        m.faults.add(
+          c.called & " has nothing that --" & empty[0] & " names: write the methods and " &
+            "the events in a line each"
+        )
+        continue
+      without.add(c.version)
+      continue
+    for option in given:
+      let lacks = opts[option].filterIt(it notin changed[option])
+      if lacks.len > 0:
+        m.notes.add(c.called & " has no " & lacks.listed)
+    if extends and m.kind != "deny":
+      command(changed, @["--contract=@" & c.described])
+    else:
+      command(changed, c.args)
+  if its.len > 1:
+    let has = its.filterIt(it.version notin without)
+    m.notes.add(
+      its[0].name & ": " & has.mapIt(it.version).listed &
+        (if without.len > 0: " (" & without.listed & " has none of it)"
+        else: "")
+    )
+
+proc leaves(prefix: string, j: JsonNode, into: var seq[string]) =
+  if j.kind == JObject and j.len > 0:
+    for k, v in j:
+      leaves((if prefix.len > 0: prefix & "." else: "") & k, v, into)
+  else:
+    into.add(prefix)
+
+proc setting(names: NodeNames, line: Line, m: var Meaning) =
+  if line.words.len < 4:
+    m.faults.add("say which instance the setting is for")
+    return
+  if line.words.len > 4:
+    m.faults.add("a file has no place in a line: " & line.words[4])
+    return
+  var its = line.words[3]
+  let i = names.instances.findIt(generation(it.base, its) > 0)
+  let now = names.present(its)
+  if now.isErr:
+    m.faults.add(now.error)
+  elif i < 0:
+    m.faults.add(its & " has no configuration that a line can set")
+  else:
+    if now.get != its:
+      m.renamed.add((its, now.get))
+    its = now.get
+  for name in line.givenNames:
+    if name notin ["set", "patch-json", "unset"]:
+      m.faults.add(
+        "--" & (if name == "value-json": "json" else: name) &
+          " has no place in this file: a setting is --set KEY=VALUE or --patch-json JSON"
+      )
+  for x in line.opts.getOrDefault("unset") & line.opts.getOrDefault("set"):
+    m.keys.add(x.split('=')[0])
+  for x in line.opts.getOrDefault("patch-json"):
+    try:
+      leaves("", parseJson(x), m.keys)
+    except CatchableError as e:
+      m.faults.add("--patch-json: " & e.msg)
+  if line.givenNames.len == 0:
+    m.faults.add("it sets nothing: give --set KEY=VALUE or --patch-json JSON")
+  if m.faults.len == 0:
+    m.commands.add(argsOf(line.words[0 .. 2] & @[its], line.opts, line.flags))
+
+proc meaningOf*(line: Line, names: NodeNames): Meaning =
+  ## What a command gives in this build and node, or what is wrong with it.
+  if line.path notin [AddRule, ModuleConfig]:
+    result.faults.add(
+      "this file takes \"" & AddRule & "\" and \"" & ModuleConfig & "\", nothing else"
+    )
+    return
+  for name in line.opts.keys.toSeq & line.flags.toSeq:
+    if name in GlobalOptions or name in NotInTheFile:
+      result.faults.add("--" & name & " has no place in this file")
+  if result.faults.len > 0:
+    return
+  if line.path == AddRule:
+    names.rule(line, result)
+  else:
+    names.setting(line, result)
+
+proc meaningOf*(text: string, names: NodeNames): Meaning =
+  ## The same of a line of the file.
+  let words = text.splitWhitespace
+  for w in words:
+    if w[0] == '\'' or w[^1] == '\'':
+      result.faults.add(
+        "quotes are not read here: words are split at blanks. Leave them out"
+      )
+      return
+  let line = parseLine(words).valueOr:
+    result.faults.add(error)
+    return
+  meaningOf(line, names)
+
+proc said*(text: string): string =
+  ## A line as it may be shown: without a setting's values, which can be secret.
+  let words = text.splitWhitespace
+  if words.len == 0 or not words.join(" ").startsWith(ModuleConfig):
+    return text
+  var hide = false
+  for i, w in words:
+    var shown = w
+    if hide or w.startsWith("--set=") or w.startsWith("--set:"):
+      let start = (if hide: 0 else: 6)
+      let eq = w.find('=', start)
+      shown = (if eq < 0: w[0 ..< start] else: w[0 .. eq]) & "…"
+      if hide and words[i - 1] == "--patch-json":
+        shown = "…"
+    elif w.startsWith("--patch-json=") or w.startsWith("--patch-json:"):
+      shown = "--patch-json=…"
+    hide = not hide and w in ["--set", "--patch-json"]
+    result.add((if i > 0: " " else: "") & shown)
+
+proc movedTo*(m: Meaning, before, now: NodeNames): Opt[string] =
+  ## Where an allow or an issue rule means another version of a contract in `now`
+  ## than it did in `before`: a method there can do something else.
+  if m.current.len == 0:
+    return
+  let (old, new) = (before.versions(m.current), now.versions(m.current))
+  if old.len == 0 or new.len == 0 or old[0].names.root == new[0].names.root:
+    return
+  Opt.some(
+    "it allows " & new[0].called & " now, and allowed " & old[0].called & (
+      if new.anyIt(it.names.root == old[0].names.root):
+        ". To keep that one, write --contract " & old[0].called
+      else:
+        ", which this build does not have"
+    )
+  )
+
+# From a rule to a line -------------------------------------------------------------------
+
+proc texts(v: CborValue, key: string): seq[string] =
+  let xs = v.lookup(key)
+  if xs.isSome and xs.get.kind == ckArray:
+    for x in xs.get.items:
+      if x.kind == ckText:
+        result.add(x.text)
+
+proc selector(
+    v: CborValue, prefix, everyone: string, words: var seq[string]
+): Result[void, string] =
+  if v.kind != ckMap:
+    return err("a selector that is no map")
+  if v.entries.len == 0:
+    words.add(everyone)
+  for (k, xs) in v.entries:
+    case k.text
+    of "instances", "modules", "packages", "runtimes":
+      let its = v.texts(k.text)
+      if its.len == 0:
+        return err("an empty list of " & k.text)
+      words.add(["--" & prefix & "-" & k.text[0 ..^ 2], its.sorted.join(",")])
+    of "signers":
+      words.add(["--" & prefix & "-signer", xs.items.mapIt(hexOf(it.bytes)).join(",")])
+    of "admission":
+      words.add("--" & prefix & "-admission")
+    else:
+      return err("a selector with " & k.text)
+  ok()
+
+proc scopeWords(
+    p: CborValue, contracts: openArray[ModuleContract], words: var seq[string]
+): Result[(string, string), string] =
+  ## The options of a scope; and the module and version of its contract.
+  template need(xs: seq[string], what: string): seq[string] =
+    if xs.len == 0:
+      return err("an empty list of " & what)
+    xs
+
+  let kind = p.lookup("kind").get(cbor("")).text
+  var contract = ("", "")
+  if kind != "provider-access":
+    words.add(["--scope", kind])
+  for name in ["actions", "modes", "placements"]:
+    if p.lookup(name).isSome:
+      words.add(["--" & name[0 ..^ 2], need(p.texts(name), name).sorted.join(",")])
+  case kind
+  of "provider-access":
+    let c = p.lookup("contract").get(cbor(""))
+    var its: ModuleContract
+    if c.kind == ckText:
+      words.add(["--contract", c.text])
+    else:
+      let root = c.lookup("schema_root").get(cbor(newSeq[byte]())).bytes
+      for x in contracts:
+        if x.names.root == root:
+          its = x
+      if its.name.len == 0:
+        return err("the contract " & hexOf(root) & ", which no module of this node has")
+      contract = (its.name, its.version)
+      words.add(["--contract", its.called])
+    let access = p.lookup("access")
+    if access.isSome:
+      for (list, option) in {
+        "methods": "method",
+        "publish_events": "publish-event",
+        "subscribe_events": "subscribe-event",
+      }:
+        let xs = access.get.lookup(list)
+        if xs.isNone:
+          continue
+        var named: seq[string]
+        for x in xs.get.items:
+          if x.kind == ckText:
+            named.add(x.text)
+            continue
+          let name = namesOf(x.bytes, its.declsIn(option))
+          if name.len == 0:
+            return err("a " & option & " that " & its.called & " does not have")
+          named.add(name)
+        words.add(["--" & option, need(named, option & "s").sorted.join(",")])
+    if p.lookup("providers").isSome:
+      ?selector(p.lookup("providers").get, "provider", "", words)
+  of "runtime-control":
+    for (list, option) in {"methods": "method", "events": "event"}:
+      if p.lookup(list).isSome:
+        words.add(["--" & option, need(p.texts(list), option & "s").sorted.join(",")])
+    if p.lookup("runtimes").isSome:
+      words.add(["--remote-runtime", need(p.texts("runtimes"), "runtimes").join(",")])
+    if p.lookup("targets").isSome:
+      ?selector(p.lookup("targets").get, "target", "", words)
+  of "module-execution":
+    if p.lookup("host_groups").isSome:
+      words.add(["--host-group", need(p.texts("host_groups"), "groups").join(",")])
+    ?selector(p.lookup("targets").get(cborMap()), "target", "--target-any", words)
+  of "remote-trust":
+    for (key, option) in {"remote_runtime": "remote-runtime", "profile": "profile"}:
+      if p.lookup(key).isSome:
+        words.add(["--" & option, p.lookup(key).get.text])
+  else:
+    return err("a scope of the kind " & kind)
+  ok(contract)
+
+type RuleLine* = object ## A rule with one scope, as a line.
+  text*: string
+  module*, version*: string ## of its contract
+
+proc lineOf*(
+    r: CborValue, contracts: openArray[ModuleContract]
+): Result[RuleLine, string] =
+  ## The line that gives the rule `r`, which has one scope at most. The caller runs
+  ## it and compares: what no option says is not seen here.
+  let kind = r.lookup("kind").get(cbor("")).text
+  var words = @["policy", "add-rule", "--kind", kind]
+  if r.lookup("code").isSome:
+    words.add(["--deny-code", r.lookup("code").get.text])
+  ?selector(r.lookup("subject").get(cborMap()), "subject", "--subject-any", words)
+  var line: RuleLine
+  proc targets(v: Opt[CborValue], prefix: string): Result[void, string] =
+    if v.isNone:
+      return ok()
+    if v.get.kind != ckText:
+      return selector(v.get, prefix, "--" & prefix & "-any", words)
+    if prefix == "recipient":
+      if v.get.text != "self":
+        return err("the recipients " & v.get.text)
+      words.add("--recipient-self")
+    else:
+      words.add(["--target-literal", v.get.text])
+    ok()
+
+  case kind
+  of "allow", "deny", "issue":
+    if kind == "issue":
+      ?targets(r.lookup("targets"), "recipient")
+      let most = r.lookup("max_validity_ms")
+      words.add(
+        [
+          "--ttl",
+          if most.isSome:
+            $most.get.uint & "ms"
+          else:
+            "any",
+        ]
+      )
+    let scopes = r.lookup("scopes").get(cborArray(@[]))
+    if scopes.items.len != 1:
+      return err($scopes.items.len & " scopes")
+    (line.module, line.version) = ?scopeWords(scopes.items[0], contracts, words)
+  of "revoke":
+    ?targets(r.lookup("targets"), "target")
+  of "inspect":
+    if r.lookup("grants").isSome:
+      words.add("--inspect-grants")
+    if r.lookup("audit").isSome:
+      words.add("--inspect-audit")
+    if r.lookup("policy_changes").isSome:
+      words.add("--inspect-policy-changes")
+    ?targets(
+      if r.lookup("grants").isSome:
+        r.lookup("grants")
+      else:
+        r.lookup("audit"),
+      "target",
+    )
+  else:
+    return err("a rule of the kind " & kind)
+  if words.anyIt(it.len == 0 or it.contains(Whitespace)):
+    return err("a word that a line cannot hold")
+  line.text = words.join(" ")
+  ok(line)
+
+proc inVersion*(line: RuleLine, contract: string): string =
+  ## `line` for another version of its contract, or for all of them.
+  var words = line.text.splitWhitespace
+  words[words.find("--contract") + 1] = contract
+  words.join(" ")
+
+# The file --------------------------------------------------------------------------------
+
+var O_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  # `std/posix` does not have it.
+
+proc checkRights(path: string, st: Stat): Result[void, string] =
+  if not S_ISREG(st.st_mode):
+    return err(path & " is not a regular file")
+  if st.st_uid != geteuid():
+    return err(
+      path & " belongs to another user. It has to be yours: it gives rights on this node"
+    )
+  if (st.st_mode.int and 0o7777) != 0o600:
+    return err(
+      path &
+        " can be read or changed by others, or is not yours to change (its rights are " &
+        toOct(st.st_mode.int and 0o7777, 4) & "). Run: chmod 600 " & quoteShell(path)
+    )
+  ok()
+
+proc checkPlace(dir: string): Result[void, string] =
+  ## Who can write into the directory can replace the file.
+  var st: Stat
+  if lstat(cstring(dir), st) != 0:
+    return err(dir & ": " & $strerror(errno))
+  if not S_ISDIR(st.st_mode):
+    return err(dir & " is not a directory")
+  if st.st_uid != geteuid() or (st.st_mode.int and 0o022) != 0:
+    return err(
+      dir & " can be changed by others, and with it " & OwnChangesName &
+        ". Run: chmod 700 " & quoteShell(dir)
+    )
+  ok()
+
+proc readOwn*(path: string): Result[Opt[string], string] =
+  ## The file's text; none when there is no file.
+  ?checkPlace(path.parentDir)
+  let fd = posix.open(cstring(path), O_RDONLY or O_NOFOLLOW or O_NONBLOCK or O_CLOEXEC)
+  if fd < 0:
+    let e = errno
+    if e == ENOENT:
+      return ok(Opt.none(string))
+    if e == ELOOP:
+      return err(path & " is a symbolic link: it has to be a regular file of yours")
+    return err(path & " cannot be opened: " & $strerror(e))
+  defer:
+    discard posix.close(fd)
+  var st: Stat
+  if fstat(fd, st) != 0:
+    return err(path & ": " & $strerror(errno))
+  ?checkRights(path, st)
+  if st.st_size > MaxOwnBytes:
+    return err(path & " is larger than " & $MaxOwnBytes & " bytes")
+  var text = ""
+  var buf = newString(65_536)
+  while true:
+    let r = posix.read(fd, addr buf[0], buf.len)
+    if r < 0:
+      if errno == EINTR:
+        continue
+      return err(path & " cannot be read: " & $strerror(errno))
+    if r == 0:
+      break
+    text.add(buf[0 ..< r])
+    if text.len > MaxOwnBytes:
+      return err(path & " is larger than " & $MaxOwnBytes & " bytes")
+  for i, c in text:
+    if c < ' ' and c notin {'\t', '\r', '\n'}:
+      return err(
+        path & ": line " & $(text[0 .. i].count('\n') + 1) & " holds a control character"
+      )
+  ok(Opt.some(text))
+
+proc writeOwn*(path, text: string): Result[void, string] =
+  ## A new file with the same rights, renamed over the old one: a reader finds the
+  ## old text or the new one.
+  writeAtomic(path.parentDir, path.extractFilename, text.toOpenArrayByte(0, text.high))
+
+proc appended*(before, added: string): string =
+  ## `before` as it is, byte by byte, and `added` after it, between empty lines: a line
+  ## that somebody appends does not stand under lcn-node's comment.
+  result = before
+  while result.len > 0 and not result.endsWith("\n\n"):
+    result.add("\n")
+  result.add(added & "\n")

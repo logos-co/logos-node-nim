@@ -105,6 +105,22 @@ in
         "${lcn-node.policy-check}/bin/policy-check" 2>&1 | tee "$out"
       '';
 
+  # config/own-changes without a node, on macOS too: its rights are the system's.
+  own-changes =
+    pkgs.runCommand "lcn-node-own-changes"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.gnugrep
+        ];
+      }
+      ''
+        set -euo pipefail
+        eval "$(grep '^export LCN_NODE_' "${lcn-node}/bin/lcn-node")"
+        "${lcn-node.own-changes-check}/bin/own-changes-check" 2>&1 | tee "$out"
+      '';
+
   e2e-packaged =
     pkgs.runCommand "lcn-node-e2e-packaged"
       {

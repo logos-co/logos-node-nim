@@ -54,9 +54,35 @@ On `blockchain` the CLI holds every policy class of the `policy-classes.json` in
 
 ### Your own changes to the configuration
 
-**The configuration is `lcn-node`'s: every start and every `lcn-node upgrade` sets its own again.** What you change by hand holds until then, whether you change the running node (`lcn-node ctl policy add-rule`) or the file of a stopped one (`--file`, `lcn-node ctl daemon config set`). Policy rules of your own go too, and what a deny rule of yours refused may then be allowed again.
+**Write your own rules and settings into `<data-dir>/config/own-changes`.** The configuration is `lcn-node`'s: every start and every `lcn-node upgrade` sets its own again, and then runs the lines of that file on it. The first start makes the file, with the format in its comments. It takes two commands of `logosctl`, one for each line:
 
-`lcn-node ctl` reminds you of it at `policy add-rule`, `policy remove-rule`, `policy replace` and `daemon config set`. At the start or upgrade `lcn-node` says how many of your rules go, and keeps the replaced configuration: `logs/replaced-configuration-<time>.cbor` at a start, `logs/pre-upgrade-configuration-<time>.cbor` at an upgrade. What you change while `logosd` runs for an upgrade is kept too, under the first name. `lcn-node ctl policy show --file FILE` prints the rules in one.
+```text
+# the CLI may not call upload_file
+policy add-rule --kind deny --subject-instance lcn_call --action call --contract storage_module --method upload_file --provider storage
+# less in the log
+daemon config module-config blockchain --set log.level=warn
+```
+
+- **Names are the ones you see.** `storage` means the present instance, also when an upgrade has made it `storage_g2`; so does every name that it had. `--contract storage_module` is the contract of this build. Leave out the contract's files, `--file` and hex roots.
+- **A deny rule on `blockchain_module` holds for every version of its contract** (v3, v2, v1). `--contract blockchain_module:v2` is that one alone. An allow rule is for the current version. When an upgrade brings another current version, `upgrade` names the allow rules that move to it.
+- **An interface needs a rule of its own**, as above. A deny rule on `blockchain_module` leaves `lcn.metrics_source` open, and the start says so.
+- **A line that names what this build does not have stops the start** before anything is set, and so does a value that the module's schema refuses. All such lines are named at once. Put `#` before a line to start without it. `upgrade` checks the file before it stops the node.
+- **`lcn-node changes` checks the file without a start,** also while the node runs, and says what each line gives. Its exit status is 1 when a line is at fault.
+- **Try a line on the running node first:** `lcn-node ctl policy add-rule …` reads the names in the same way.
+- **The file has to be yours alone** (mode 0600): whoever can write it decides who may do what on the node. A line can also give what no command gives a running node, such as control for `logosctl`. Each start names the lines that do.
+
+What you change in another way:
+
+| | At the next start or upgrade |
+|---|---|
+| a deny rule that you added to the node with `logosctl` | written into the file under `# taken over by lcn-node`, and stays. If no line can say it, the start stops and shows it |
+| another rule of your own | goes. `lcn-node` prints its line, for the file |
+| a rule of `lcn-node`'s that you removed | comes back. To keep away what it allows, write a deny rule |
+| anything set with `daemon config set` | goes |
+| a module's value set with `config stage`, or its permissions set with `permissions set` | stay with the instance; the value as long as the build and your lines give the module the same one as before. An upgrade that gives the module a new name takes this build's value, with the lines of the file, and gives the permissions again |
+| a grant issued by hand to a module that gets a new name | not carried over. `upgrade` lists them, where a rule lets the CLI read grants |
+
+`lcn-node` keeps the configuration that it replaces, readable for you alone: `config/replaced/replaced-configuration-<time>.cbor` at a start, `config/replaced/pre-upgrade-configuration-<time>.cbor` at an upgrade. What you change while `logosd` runs for an upgrade is kept too, under the first name. `lcn-node ctl policy show --file FILE` prints the rules in one.
 
 ### Commands
 
@@ -73,8 +99,9 @@ On `blockchain` the CLI holds every policy class of the `policy-classes.json` in
   nix run github:logos-co/logos-node-nim -- ctl call storage_module storage.status
   nix run github:logos-co/logos-node-nim -- ctl call openmetrics_module get_info
   ```
+- `lcn-node changes` — Check `config/own-changes` and say what each line gives (see "Your own changes to the configuration").
 - `lcn-node stop` — Gracefully stop a node whose launcher is gone.
-- `lcn-node reset [--yes]` — Remove `lcn-node`'s entries from the data directory after confirmation.
+- `lcn-node reset [--yes]` — Remove `lcn-node`'s entries from the data directory after confirmation, `config/own-changes` with them.
 
 ### Clean Shutdown (W3-S Preparations)
 
@@ -92,9 +119,9 @@ nix run github:logos-co/logos-node-nim -- upgrade
 
 The state is **moved, not copied**: the old instances are retired, and an older build cannot run the directory afterwards. Nothing takes a snapshot. The only way back is a copy of `<data-dir>/session/state` made while the node was stopped, so make one first if the directory holds keys you need.
 
-A module whose configuration schema changed gets a new instance too, since an instance keeps its configuration binding (CONFIGURATION l.145, l.255). Its new configuration is this build's, complete. Its whole state directory moves with it: for `blockchain` that is the chain, the keystore and the spend records (`spends.cbor`), so `spend_status` still answers for a request made before the upgrade.
+A module whose configuration schema changed gets a new instance too, since an instance keeps its configuration binding (CONFIGURATION l.145, l.255). Its new configuration is this build's, complete, with the lines of `config/own-changes`. Its whole state directory moves with it: for `blockchain` that is the chain, the keystore and the spend records (`spends.cbor`), so `spend_status` still answers for a request made before the upgrade.
 
-An upgrade that fails (a module that does not start, an interrupted launcher) can be run again with the same or a newer build: it continues the moves that did not finish. The configuration it replaced is kept in `logs/pre-upgrade-configuration-<time>.cbor`, also when no module had to move. A taken port stops the upgrade before it writes anything.
+An upgrade that fails (a module that does not start, an interrupted launcher) can be run again with the same or a newer build: it continues the moves that did not finish. The configuration it replaced is kept in `config/replaced/pre-upgrade-configuration-<time>.cbor`, also when no module had to move. A taken port stops the upgrade before it writes anything.
 
 Path-only changes under equal bytes are re-applied cleanly offline with `daemon config set`.
 
@@ -165,7 +192,10 @@ nix build .#checks.x86_64-linux.e2e-packaged --no-update-lock-file
 # The launcher's policy: who may call the operator-only methods of blockchain and storage
 nix build .#checks.x86_64-linux.policy --no-update-lock-file
 
-# 25-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
+# config/own-changes without a node: names, versions, faulty lines, the way from a rule to a line, the file's rights
+nix build .#checks.x86_64-linux.own-changes --no-update-lock-file
+
+# 29-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file
 
 # Static linking (mobile plan M2.1): the Rust SDK's meter_module and the C++ SDK's template

@@ -11,23 +11,35 @@
 ##                      update lcn-node.json without resetting the node
 ##   lcn-node stop      the same stop, for a node whose launcher is gone
 ##   lcn-node ctl …     logosctl on the node's session
+##   lcn-node changes   what the operator's own rules and settings, in
+##                      config/own-changes, give at the next start
 ##   lcn-node reset     remove what lcn-node made in the data directory
 ##
 ## Shutdown uses W3-S orchestration preparations (`storage`, `delivery`, and
 ## `openmetrics` stop/start configured in `daemon-config.cbor`), so `daemon stop --wait`
 ## and `SIGTERM` prepare all three cleanly without manual CLI stop calls.
 
-import std/[json, monotimes, nativesockets, net, os, posix, strutils, tables, times]
+import
+  std/[
+    json, monotimes, nativesockets, net, os, posix, sequtils, sets, strutils, tables,
+    times,
+  ]
 import results
+import logos_sdk_common/cbor
 import logos_core/durable
 import logos_daemon/daemon_config_types
-from logos_daemon/ctloptions import parseLine
-import ./nodelib
+from logos_daemon/ctlhelpers import canonicalPolicyCbor
+from logos_daemon/config import nil
+from logos_daemon/ctloptions import GlobalOptions, Line, parseLine
+from logos_daemon/interfacenotes import interfaceNotes
+from logos_daemon/operatorrules import policyChange, refusal
+import ./[nodelib, ownchanges]
 
 const
   JsonMarker = "lcn-node.json"
   CreatingMarker = "lcn-node.creating"
   LockFile = "lcn-node.lock"
+  ReplacedDir = "replaced"
   OwnDirs = ["session", "config", "logs", "keygen"]
   JsonFormat = 3
   DefaultStartupTimeoutS = 300
@@ -118,6 +130,7 @@ const
                 [--startup-timeout SECONDS]
        lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] stop
        lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] ctl LOGOSCTL-ARGS...
+       lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] changes
        lcn-node [--data-dir DIR] [--network devnet|testnet-0.4] reset [--yes]
 
 run (the default): the first run in a new or empty data directory configures a
@@ -139,14 +152,21 @@ upgrade: cleanly stops logosd (if running), identifies any module whose pinned
   (mode: "move"), restarts logosd to apply and verify all 7 instances reach
   ready, and updates lcn-node.json without resetting keys or state.
 stop: the same stop, for a node whose launcher is gone.
-ctl: logosctl --session-dir <data>/session LOGOSCTL-ARGS...
-reset: removes what lcn-node made in the data directory (the node's chain and
-  all module state with it), after you type "reset" (--yes: without asking).
+ctl: logosctl --session-dir <data>/session LOGOSCTL-ARGS... In `policy add-rule` and
+  `daemon config module-config` it reads the names as config/own-changes does.
+changes: checks config/own-changes without a start, also while the node runs, and
+  says what each line gives. Exit status 1: a line is at fault.
+reset: removes what lcn-node made in the data directory (the node's chain, all
+  module state and config/own-changes with it), after you type "reset" (--yes:
+  without asking).
 
-The configuration is lcn-node's: every start and every upgrade sets its own again.
-A change made by hand (logosctl policy add-rule, daemon config set, on a running
-node or a stopped one) is replaced, policy rules and deny rules too. lcn-node
-says so, names the rules that go, and keeps the configuration in logs/.
+Your own rules and settings belong in <data>/config/own-changes, one logosctl
+command for each line (the file says how). The configuration is lcn-node's: every
+start and every upgrade sets its own again and runs those lines on it. A line that
+names something this build does not have stops the start. A deny rule that was added
+to the running node is written into the file at the next start. Anything else that
+was changed by hand is replaced: lcn-node says so, and keeps the configuration in
+config/replaced/.
 
 One data directory, one build: a directory made by another build of the
 libraries, contracts or configuration declarations is refused on `run`; run
@@ -711,11 +731,23 @@ proc privateDir(path: string) =
       die("cannot make " & path & ": " & $strerror(errno))
   discard chmod(cstring(path), Mode(0o700))
 
-proc removeEntries(dir: string, lockToo: bool) =
+proc removeEntries(dir: string, lockToo: bool, keepOwn = false) =
+  ## `keepOwn`: but not the operator's own file.
   for d in OwnDirs:
     if dirExists(dir / d) or symlinkExists(dir / d):
       try:
-        if symlinkExists(dir / d): removeFile(dir / d) else: removeDir(dir / d)
+        if symlinkExists(dir / d):
+          removeFile(dir / d)
+        elif keepOwn and d == "config":
+          for kind, name in walkDir(dir / d, relative = true):
+            if name == OwnChangesName:
+              continue
+            if kind == pcDir:
+              removeDir(dir / d / name)
+            else:
+              removeFile(dir / d / name)
+        else:
+          removeDir(dir / d)
       except CatchableError as e:
         die("cannot remove " & dir / d & ": " & e.msg)
   var files = @[JsonMarker, JsonMarker & ".tmp", CreatingMarker]
@@ -880,12 +912,18 @@ proc printConfig(c: NodeConfig) =
   )
   say("  openmetrics HTTP endpoint    http://127.0.0.1:" & $c.metricsPort & "/metrics")
 
-proc interruptedBeforeStart() {.noreturn.} =
-  say("lcn-node: " & signalName(firstSignal) & ": stopped before logosd started")
+proc interrupted(state: string) {.noreturn.} =
+  say("lcn-node: " & signalName(firstSignal) & ": " & state)
   finish(interruptedStatus())
 
-proc heldConfig(n: Node, abortAt = 1): string =
-  let current = n.dir / "config" / "current.cbor"
+const BeforeStart = "stopped before logosd started"
+
+proc interruptedBeforeStart() {.noreturn.} =
+  interrupted(BeforeStart)
+
+proc heldConfig(n: Node, abortAt = 1, state = BeforeStart): string =
+  # `lcn-node changes` reads it while another lcn-node may.
+  let current = n.dir / "config" / "current." & $getpid() & ".cbor"
   try:
     removeFile(current)
   except CatchableError:
@@ -895,7 +933,7 @@ proc heldConfig(n: Node, abortAt = 1): string =
     abortAt = abortAt,
   )
   if g.aborted:
-    interruptedBeforeStart()
+    interrupted(state)
   if g.code != 0:
     die("logosctl daemon config get: " & why(g))
   try:
@@ -920,40 +958,34 @@ proc writeDiag(n: Node, abortAt = 0) =
 
 proc keepReplaced(n: Node, held, kind: string): string =
   ## Keeps the configuration that is about to be replaced, and returns its name in
-  ## logs/.
-  result = kind & "-configuration-" & now().format("yyyyMMdd'-'HHmmss") & ".cbor"
-  let path = n.dir / "logs" / result
+  ## config/. It can hold what a module keeps secret, so it does not lie in logs/,
+  ## which people send with a report.
+  privateDir(n.dir / "config" / ReplacedDir)
+  result =
+    ReplacedDir / kind & "-configuration-" & now().format("yyyyMMdd'-'HHmmss") & ".cbor"
+  let path = n.dir / "config" / result
   try:
     writeFile(path, held)
     setFilePermissions(path, {fpUserRead, fpUserWrite})
   except CatchableError as e:
     die("cannot keep the replaced configuration in " & path & ": " & e.msg)
 
-type HandChanges = object
-  ## What the session's configuration holds that lcn-node did not set.
-  any: bool ## it is not the one lcn-node set last
-  known: bool ## that one can still be read
-  going: seq[LcnApRule] ## policy rules that the next one does not have
-  back: seq[LcnApRule] ## lcn-node's own rules, changed or taken away, that the next one has
-
-proc policyRules(dc: LcnDaemonConfig): seq[LcnApRule] =
-  if dc.policy.kind == LcnDcPolicyKind.Capability_authority:
-    result = dc.policy.arm_Capability_authority.rules
-
-proc without(rules, others: seq[LcnApRule]): seq[LcnApRule] =
-  ## Those of `rules` that are not among `others`, each once: logosd holds a rule
-  ## that stands twice in the file once.
-  proc key(r: LcnApRule): seq[byte] =
-    encode(r).valueOr:
-      die("a policy rule does not encode: " & error)
-  var known: seq[seq[byte]]
-  for r in others:
-    known.add(key(r))
-  for r in rules:
-    let k = key(r)
-    if k notin known:
-      known.add(k)
-      result.add(r)
+proc moveReplaced(n: Node) =
+  ## Those that an earlier lcn-node kept in logs/.
+  var moved = 0
+  try:
+    for kind, name in walkDir(n.dir / "logs", relative = true):
+      if kind == pcFile and "-configuration-" in name and name.endsWith(".cbor"):
+        privateDir(n.dir / "config" / ReplacedDir)
+        moveFile(n.dir / "logs" / name, n.dir / "config" / ReplacedDir / name)
+        inc moved
+  except CatchableError as e:
+    warn("a replaced configuration stays in logs/: " & e.msg)
+  if moved > 0:
+    say(
+      "  " & $moved & " replaced configuration" & (if moved == 1: "" else: "s") &
+        " moved from logs/ to config/" & ReplacedDir & "/"
+    )
 
 proc lastConfigPath(n: Node): string =
   ## The configuration that lcn-node set last (`setConfig`).
@@ -963,30 +995,617 @@ proc nextConfigPath(n: Node): string =
   ## The one that it is about to set.
   n.dir / "config" / "next-daemon-config.cbor"
 
+proc ownPath(n: Node): string =
+  ## The operator's own rules and settings.
+  n.dir / "config" / OwnChangesName
+
+proc appliedPath(n: Node): string =
+  ## The lines of `ownPath` that are in the configuration set last.
+  n.dir / "config" / "applied-own-changes"
+
 proc readOr(path, other: string): string =
   try:
     readFile(path)
   except CatchableError:
     other
 
-proc noteSet(n: Node, held: string) =
-  ## A signal can end lcn-node just after `daemon config set` took effect: then the
-  ## session holds the next one already, and that is the one set last.
-  if fileExists(n.nextConfigPath) and readOr(n.nextConfigPath, "") == held:
-    writeAtomically(n.lastConfigPath, held)
+proc lastSet(n: Node, held: string): string =
+  ## The configuration that lcn-node set last. A signal can end lcn-node just after
+  ## `daemon config set` took effect: then `held`, the session's, is the next one.
+  let next = readOr(n.nextConfigPath, "")
+  if next == held:
+    next
+  else:
+    readOr(n.lastConfigPath, "")
 
-proc handChanges(n: Node, held: string, next: openArray[byte]): HandChanges =
+proc configFrom(bytes: string): Result[LcnDaemonConfig, string] =
+  decode(LcnDaemonConfig, bytes.toOpenArrayByte(0, bytes.high))
+
+# Policy rules -------------------------------------------------------------------------
+
+proc policyRules(dc: LcnDaemonConfig): seq[LcnApRule] =
+  if dc.policy.kind == LcnDcPolicyKind.Capability_authority:
+    result = dc.policy.arm_Capability_authority.rules
+
+proc cborOf(r: LcnApRule): CborValue =
+  canonicalPolicyCbor(toCbor(r))
+
+proc key(v: CborValue): seq[byte] =
+  encodeCbor(v)
+
+proc without(rules, others: seq[LcnApRule]): seq[LcnApRule] =
+  ## Those of `rules` that are not among `others`, each once: logosd holds a rule
+  ## that stands twice in the file once.
+  var known: HashSet[seq[byte]]
+  for r in others:
+    known.incl(key(cborOf(r)))
+  for r in rules:
+    if not known.containsOrIncl(key(cborOf(r))):
+      result.add(r)
+
+proc apart(r: LcnApRule): seq[CborValue] =
+  ## A rule for each scope of `r`: together they say what `r` says.
+  let v = cborOf(r)
+  let scopes = v.lookup("scopes")
+  if scopes.isNone or scopes.get.items.len < 2:
+    return @[v]
+  for scope in scopes.get.items:
+    var entries: seq[CborEntry]
+    for (k, x) in v.entries:
+      entries.add((k, (if k.text == "scopes": cborArray(@[scope])
+          else: x)))
+    result.add(cborMap(entries))
+
+proc shortDiag(v: CborValue): string =
+  result = toDiag(v)
+  if result.len > 700:
+    result = result[0 ..< 700] & " …"
+
+# The operator's own lines [IMPL-DECISION G1426] ---------------------------------------
+
+type
+  Applied = object ## A configuration with commands of `logosctl` run on it.
+    bytes: seq[byte]
+    faults, notes: seq[(int, string)] ## by the place of the command's line
+    gave: Table[seq[byte], int] ## for each rule, the place of the line that gave it
+    controls: seq[int] ## the lines that no command could give the running node
+    aborted: bool
+
+  Own = object ## This build's configuration with the operator's own changes.
+    bytes: seq[byte]
+    file: Opt[string] ## config/own-changes as it was read; none: there is none
+    lines: seq[OwnLine]
+    meanings: seq[Meaning]
+    notes: seq[(int, string)] ## `logosctl`'s, by the place in `lines`
+    gave: Table[seq[byte], int] ## for each rule, the place in `lines` that gave it
+    contracts: seq[ModuleContract] ## what the lines can name
+    controls: seq[int] ## the places in `lines` that give control of the Runtime
+    taken: seq[string] ## deny rules of the running node, as lines for the file
+    takenMeanings: seq[Meaning]
+    addition: string ## `taken` with its comments
+    faults: seq[string]
+    inFile: bool ## a fault is in the file, not in a rule of the running node
+    changed: bool ## the lines are not those that were applied last
+    aborted: bool
+
+  Side = object ## What gives the names their meaning.
+    paths: NodePaths
+    instances: InstanceNames
+
+const RulePlace = "policy.rules[" ## how logosd's note on a rule begins
+
+proc interfacesLeft(own: Own): seq[(int, string)] =
+  ## [IMPL-DECISION G1425] The lines whose rule holds for a contract and not for the
+  ## interfaces that its module implements, by their place. Asked of the finished
+  ## configuration: another line may have the interface.
+  let dc = decode(LcnDaemonConfig, own.bytes).valueOr:
+    return
+  let rules = policyRules(dc)
+  for x in interfaceNotes(dc):
+    var note = x
+    for c in own.contracts:
+      # logosd knows the names of few interfaces, and a line needs the name.
+      let root = hexOf(c.names.root)
+      note = note.replace(root & " (" & c.called & ")", c.called).replace(root, c.called)
+    let stop = note.find("] ")
+    if not note.startsWith(RulePlace) or stop < 0:
+      continue
+    let i =
+      try:
+        parseInt(note[RulePlace.len ..< stop])
+      except ValueError:
+        continue
+    if i in 0 .. rules.high:
+      let its = (own.gave.getOrDefault(key(cborOf(rules[i])), -1), note[stop + 2 .. ^1])
+      if its[0] >= 0 and its notin result:
+        result.add(its)
+
+proc side(n: Node, instances: InstanceNames): Side =
+  Side(paths: n.build.paths, instances: instances)
+
+proc workDir(n: Node): string =
+  n.dir / "config" / "work." & $getpid()
+
+proc clearWork(n: Node) =
+  try:
+    removeDir(n.workDir)
+  except CatchableError as e:
+    warn("cannot remove " & n.workDir & ": " & e.msg)
+
+proc clearOldWork(n: Node) =
+  ## What an lcn-node that was killed left.
+  try:
+    for kind, name in walkDir(n.dir / "config", relative = true):
+      for prefix in ["work.", "current."]:
+        if name.startsWith(prefix):
+          let pid =
+            try:
+              parseInt(name[prefix.len .. ^1].split('.')[0])
+            except ValueError:
+              continue
+          if kill(Pid(pid), 0) != 0 and errno == ESRCH:
+            if kind == pcDir:
+              removeDir(n.dir / "config" / name)
+            else:
+              removeFile(n.dir / "config" / name)
+  except CatchableError as e:
+    warn("cannot clean config/: " & e.msg)
+
+proc scratch(n: Node, name: string, bytes: openArray[byte]): string =
+  ## A file of `workDir`, which only this user can read.
+  privateDir(n.workDir)
+  result = n.workDir / name
+  try:
+    writeMode(result, toStr(bytes), 0o600)
+  except CatchableError as e:
+    die("cannot write " & result & ": " & e.msg)
+
+proc runLines(n: Node, base: openArray[byte], meanings: openArray[Meaning]): Applied =
+  ## Runs each command of `meanings` on a copy of `base`. `logosctl` checks each
+  ## result as a whole configuration.
+  let path = n.scratch("configuration.cbor", base)
+  proc rulesNow(): seq[LcnApRule] =
+    let dc = decode(LcnDaemonConfig, readBytes(path))
+    if dc.isOk:
+      policyRules(dc.get)
+    else:
+      @[]
+
+  for i, m in meanings:
+    let before =
+      if m.kind.len > 0:
+        rulesNow()
+      else:
+        @[]
+    for command in m.commands:
+      let o = n.ctl(command & @["--file=" & path], 60_000, abortAt = 1)
+      if o.aborted:
+        result.aborted = true
+        n.clearWork()
+        return
+      if o.code != 0:
+        result.faults.add((i, why(o)))
+        break
+      let notes = o.reply{"result", "notes"}
+      if not notes.isNil and notes.kind == JArray:
+        for x in notes:
+          # Those on interfaces are for the finished configuration: `interfacesLeft`.
+          if not x.getStr.startsWith(RulePlace) and (i, x.getStr) notin result.notes:
+            result.notes.add((i, x.getStr))
+    if m.kind.len > 0:
+      let now = rulesNow()
+      for r in now.without(before):
+        result.gave[key(cborOf(r))] = i
+      if m.kind in ["allow", "issue"] and
+          (m.forControl or policyChange(before, now).refusal.isSome):
+        result.controls.add(i)
+  result.bytes = readBytes(path)
+  n.clearWork()
+
+proc gives(n: Node, command: seq[string]): Opt[CborValue] =
+  ## The rule that a command writes into an empty policy.
+  let empty = encode(LcnAuthorityPolicy(source: "lcn-node", rules: @[])).valueOr:
+    die("an empty policy does not encode: " & error)
+  let path = n.scratch("rule.cbor", empty)
+  let o = n.ctl(command & @["--file=" & path], 60_000)
+  let bytes = readBytes(path)
+  n.clearWork()
+  if o.code != 0:
+    return
+  let policy = decode(LcnAuthorityPolicy, bytes).valueOr:
+    return
+  if policy.rules.len == 1:
+    return Opt.some(cborOf(policy.rules[0]))
+
+proc namesFor(s: Side): NodeNames =
+  let contracts = moduleContracts(s.paths).valueOr:
+    die("this build's contracts cannot be read: " & error)
+  NodeNames(instances: namedInstances(s.instances), contracts: contracts)
+
+proc activeInstances(dc: LcnDaemonConfig, other: InstanceNames): InstanceNames =
+  ## The instances that a configuration has; `other` where it has none.
+  result = other
+  for m in dc.modules.get(@[]):
+    case m.module
+    of StorageModule:
+      result.storage = m.instance
+    of LezRlnModule:
+      result.lezRln = m.instance
+    of RlnModule:
+      result.rln = m.instance
+    of MembershipAllocModule:
+      result.membershipAlloc = m.instance
+    of DeliveryModule:
+      result.delivery = m.instance
+    of BlockchainModule:
+      result.blockchain = m.instance
+    of OpenmetricsModule:
+      result.openmetrics = m.instance
+    else:
+      discard
+
+proc namesIn(dc: LcnDaemonConfig, now: Side, names: NodeNames): NodeNames =
+  ## What the names in a configuration mean that another build may have made: its
+  ## instances, and the contracts of its packages. A package that is gone leaves
+  ## those of `names`, this build's: most contracts are the same.
+  var paths = now.paths
+  for m in dc.modules.get(@[]):
+    if m.implementation.kind != LcnAppImplementationKind.Process_hosted_dynamic:
+      continue
+    let library = m.implementation.arm_Process_hosted_dynamic.artifact.local_path
+    let package = library.parentDir.parentDir
+    case m.module
+    of StorageModule:
+      paths.storagePackage = package
+    of LezRlnModule:
+      paths.lezRlnPackage = package
+    of RlnModule:
+      paths.rlnPackage = package
+    of MembershipAllocModule:
+      paths.membershipAllocPackage = package
+    of DeliveryModule:
+      paths.deliveryPackage = package
+    of BlockchainModule:
+      paths.blockchainPackage = package
+    of OpenmetricsModule:
+      paths.openmetricsPackage = package
+    else:
+      discard
+  result.instances = namedInstances(activeInstances(dc, now.instances))
+  result.contracts = moduleContracts(paths, whole = false).valueOr:
+    @[]
+  let its = result.contracts.mapIt(it.name).toHashSet
+  for c in names.contracts:
+    if c.name notin its:
+      result.contracts.add(c)
+
+func commandKey(command: seq[string]): string =
+  command.join("\0")
+
+type Written = object ## A rule of the running node as a line.
+  rule: CborValue
+  line: RuleLine
+  command: string ## what the line gives there
+
+proc asLine(n: Node, rule: CborValue, names: NodeNames): Result[Written, string] =
+  ## The line is tried: it has to give exactly this rule.
+  let line = ?lineOf(rule, names.contracts)
+  let m = meaningOf(line.text, names)
+  if m.faults.len > 0:
+    return err(m.faults[0])
+  if m.commands.len != 1:
+    return err("the line that comes closest gives several rules")
+  let got = n.gives(m.commands[0])
+  if got.isNone or key(got.get) != key(rule):
+    return err("the line that comes closest does not give the same rule: " & line.text)
+  ok(Written(rule: rule, line: line, command: commandKey(m.commands[0])))
+
+proc joined(
+    rules: seq[Written], names: NodeNames
+): seq[tuple[text, remark: string, rule: CborValue]] =
+  ## The rules as few lines, each with a remark for the file. Rules for every
+  ## version of a contract are one line without a version.
+  let have = rules.mapIt(it.command).toHashSet
+  var done: HashSet[string]
+  for r in rules:
+    if r.command in done:
+      continue
+    done.incl(r.command)
+    if r.line.version.len == 0:
+      result.add((r.line.text, "", r.rule))
+      continue
+    let all = meaningOf(r.line.inVersion(r.line.module), names)
+    let its = all.commands.mapIt(commandKey(it))
+    if all.faults.len == 0 and its.allIt(it in have):
+      for x in its:
+        done.incl(x)
+      result.add((r.line.inVersion(r.line.module), "", r.rule))
+      continue
+    var open: seq[string]
+    for c in names.contracts:
+      if c.name == r.line.module and c.version != r.line.version:
+        let other = meaningOf(r.line.inVersion(called(c)), names)
+        if other.faults.len == 0 and other.commands.anyIt(commandKey(it) notin have):
+          open.add(c.version)
+    let remark =
+      if open.len == 0:
+        ""
+      else:
+        r.line.module & " provides " & open.join(" and ") & " too, where the next line " &
+          "refuses nothing. Without :" & r.line.version & " it is for all of them"
+    result.add((r.line.text, remark, r.rule))
+
+proc ruleIndex(rules: seq[LcnApRule], one: CborValue): int =
+  for i, r in rules:
+    for x in apart(r):
+      if key(x) == key(one):
+        return i
+  -1
+
+proc ownOf(n: Node, base: seq[byte], now: Side, held: string): Own =
+  ## `base`, this build's configuration, with the lines of config/own-changes run on
+  ## it, and with the deny rules that somebody gave the running node: rules of
+  ## `held`, the session's configuration (empty: none yet), which lcn-node did not
+  ## set. Writes nothing but `workDir`, so it serves `lcn-node changes` and the check
+  ## before `upgrade` stops the node too.
+  result.bytes = base
+  result.file = readOwn(n.ownPath).valueOr:
+    result.faults.add(error)
+    return
+  result.lines = ownLines(result.file.get(""))
+  let applied = ownLines(readOr(n.appliedPath, "")).mapIt(it.text).toHashSet
+  result.changed = applied != result.lines.mapIt(it.text).toHashSet
+  var names: NodeNames
+  if result.lines.len > 0:
+    names = namesFor(now)
+    proc fault(own: var Own, i: int, text: string) =
+      own.inFile = true
+      own.faults.add(
+        "config/" & OwnChangesName & ", line " & $own.lines[i].number & ": " & text &
+          "\n  " & said(own.lines[i].text)
+      )
+
+    for i, line in result.lines:
+      result.meanings.add(meaningOf(line.text, names))
+      for f in result.meanings[i].faults:
+        result.fault(i, f)
+    let run = n.runLines(base, result.meanings)
+    for (i, text) in run.faults:
+      result.fault(i, text)
+    result.notes = run.notes
+    result.gave = run.gave
+    result.contracts = names.contracts
+    result.controls = run.controls
+    result.bytes = run.bytes
+    result.aborted = run.aborted
+    if result.aborted or result.faults.len > 0:
+      return
+  if held.len == 0:
+    return
+
+  let heldDc = configFrom(held).valueOr:
+    die("the session's configuration does not decode: " & error)
+  let last = configFrom(n.lastSet(held))
+  # Without the one set last each deny counts as the operator's: lcn-node sets none.
+  let live = policyRules(heldDc).without(
+      if last.isOk:
+        policyRules(last.get)
+      else:
+        @[]
+    )
+  let withLines = decode(LcnDaemonConfig, result.bytes).valueOr:
+    die("the configuration with your own lines does not decode: " & error)
+  var known: HashSet[seq[byte]]
+  for r in policyRules(withLines):
+    for x in apart(r):
+      known.incl(key(x))
+  var denies: seq[CborValue]
+  for r in live:
+    if r.kind == LcnApRuleKind.lcn_Ap_deny:
+      for x in apart(r):
+        if not known.containsOrIncl(key(x)):
+          denies.add(x)
+  if denies.len == 0:
+    return
+
+  let removal = proc(rule: CborValue): string =
+    "\n  lcn-node drops no deny rule by itself. Write what it is for as a line in config/" &
+      OwnChangesName & " if you still need it, and remove the rule:\n  lcn-node" &
+      n.dirArg & " ctl policy remove-rule --index " &
+      $ruleIndex(policyRules(heldDc), rule) & (
+      if sessionHeld(n.session): ""
+      else: " --file " & quoteShell(n.session / "daemon-config.cbor")
+    )
+  if result.lines.len == 0:
+    names = namesFor(now)
+  let heldNames = namesIn(heldDc, now, names)
+  var written: seq[Written]
+  for rule in denies:
+    let w = n.asLine(rule, heldNames)
+    if w.isErr:
+      result.faults.add(
+        "a deny rule that was set with logosctl cannot be written into config/" &
+          OwnChangesName & " (" & w.error & "):\n  " & shortDiag(rule) & removal(rule)
+      )
+    else:
+      written.add(w.get)
+  if result.faults.len > 0:
+    return
+  var have: HashSet[string]
+  for m in result.meanings:
+    for c in m.commands:
+      have.incl(commandKey(c))
+  var rules: seq[CborValue]
+  for (text, remark, rule) in joined(written, heldNames):
+    let m = meaningOf(text, names)
+    if m.faults.len > 0:
+      result.faults.add(
+        "a deny rule that was set with logosctl does not fit this build: " & m.faults[0] &
+          "\n  " & text & removal(rule)
+      )
+      continue
+    if m.commands.allIt(commandKey(it) in have):
+      continue # The file says it already, under a present name.
+    result.takenMeanings.add(m)
+    result.taken.add(text)
+    rules.add(rule)
+    if remark.len > 0:
+      result.addition.add("# " & remark & "\n")
+    result.addition.add(text & "\n")
+  if result.faults.len > 0 or result.taken.len == 0:
+    return
+  let run = n.runLines(result.bytes, result.takenMeanings)
+  for (i, text) in run.faults:
+    result.faults.add(
+      "a deny rule that was set with logosctl does not fit this build: " & text & "\n  " &
+        result.taken[i] & removal(rules[i])
+    )
+  result.aborted = run.aborted
+  result.bytes = run.bytes
+  result.changed = true
+  result.addition =
+    TakenMark & ", " & utc(now()).format("yyyy-MM-dd HH:mm") &
+    " UTC: set with logosctl on this node\n" & result.addition
+
+proc keepOwn(n: Node, own: Own): bool =
+  ## Writes `own.taken` into config/own-changes, and the file itself where there is
+  ## none. False: somebody changed it since it was read.
+  if own.file.isSome and own.taken.len == 0:
+    return true
+  let present = readOwn(n.ownPath).valueOr:
+    die(error)
+  if present != own.file:
+    return false
+  var text = own.file.get(NewOwnChanges)
+  if own.taken.len > 0:
+    text = appended(text, own.addition)
+  writeOwn(n.ownPath, text).isOkOr:
+    die("cannot write " & n.ownPath & ": " & error)
+  true
+
+var hindering: seq[string]
+  ## the operator's deny lines that can hide from lcn-node that the node is ready
+
+proc hinders(own: Own): seq[string] =
+  for i, m in own.meanings:
+    if m.deliveryState or m.control:
+      result.add("line " & $own.lines[i].number & ": " & own.lines[i].text)
+  for i, m in own.takenMeanings:
+    if m.deliveryState or m.control:
+      result.add(own.taken[i])
+
+proc plural(n: int, one: string): string =
+  $n & " " & one & (if n == 1: "" else: "s")
+
+proc sayOwn(n: Node, own: Own) =
+  hindering = hinders(own)
+  let present = own.lines.mapIt(it.text).toHashSet
+  let gone = ownLines(readOr(n.appliedPath, "")).filterIt(it.text notin present)
+  if own.lines.len + own.taken.len + gone.len == 0:
+    return
+  let rules = own.meanings.countIt(it.kind.len > 0)
+  say(
+    "--- config/" & OwnChangesName & ": " & (
+      if own.lines.len == 0:
+        "no line yet"
+      else:
+        plural(own.lines.len, "line") & " of your own (" & plural(rules, "rule") & ", " &
+          plural(own.lines.len - rules, "setting") & ")"
+    )
+  )
+  for (i, note) in own.notes & own.interfacesLeft:
+    if own.meanings[i].kind == "deny":
+      say("  line " & $own.lines[i].number & ": " & note)
+  for i, m in own.meanings:
+    for note in m.unchecked:
+      say("  line " & $own.lines[i].number & ": " & note)
+  # No command could give most of them to a running node, so each start names them.
+  for i in own.controls:
+    say(
+      "  gives control of the Runtime: line " & $own.lines[i].number & ": " &
+        own.lines[i].text
+    )
+  if own.taken.len > 0:
+    say(
+      "  " & plural(own.taken.len, "deny rule") &
+        " set with logosctl: written into config/" & OwnChangesName &
+        ", so that the next start has it too"
+    )
+    for i, text in own.taken:
+      say("    " & text)
+      for note in own.takenMeanings[i].notes:
+        say("      " & note)
+  if gone.len > 0:
+    say("  taken out of config/" & OwnChangesName & ", so it no longer holds:")
+    for l in gone:
+      say("    " & said(l.text))
+  for x in hindering:
+    say("  can keep lcn-node from seeing that the node is ready: " & x)
+
+proc noteApplied(n: Node, own: Own) =
+  ## Which lines are in the configuration that is set now.
+  let text = (own.lines.mapIt(it.text) & own.taken).mapIt(it & "\n").join
+  if readOr(n.appliedPath, "") == text and fileExists(n.appliedPath):
+    return
+  # A setting's value can be secret.
+  writeAtomic(
+    n.dir / "config", extractFilename(n.appliedPath), text.toOpenArrayByte(0, text.high)
+  ).isOkOr:
+    die("cannot write " & n.appliedPath & ": " & error)
+
+proc dieOfFaults(own: Own, state: string) {.noreturn.} =
+  die(
+    own.faults.join("\n") & "\n" & state & (
+      if own.inFile:
+        " Correct what is wrong, or put # before the line to go on without it. " &
+          "`lcn-node changes` checks the file."
+      else:
+        ""
+    )
+  )
+
+proc ownChanges(n: Node, base: seq[byte], now: Side, held: string, state: string): Own =
+  ## `ownOf`, with the deny rules taken over written into the file before anything is
+  ## set. `state`: what a fault leaves as it is.
+  for attempt in 1 .. 5:
+    result = n.ownOf(base, now, held)
+    if result.aborted:
+      interrupted(state)
+    if result.faults.len > 0:
+      dieOfFaults(result, state)
+    if n.keepOwn(result):
+      return
+    say("config/" & OwnChangesName & " was changed just now: it is read again")
+  die("config/" & OwnChangesName & " was changed at each of five attempts. " & state)
+
+# What else was changed by hand --------------------------------------------------------
+
+type HandChanges = object
+  ## What the session's configuration holds that lcn-node did not set.
+  any: bool ## it is not the one lcn-node set last
+  known: bool ## that one can still be read
+  going: seq[LcnApRule]
+    ## policy rules that the next one does not have; never a deny rule (`ownOf`)
+  back: seq[LcnApRule]
+    ## lcn-node's own rules, changed or taken away, that the next one has
+  backFile: seq[LcnApRule] ## the same of rules that config/own-changes gives
+
+proc handChanges(
+    n: Node, held: string, next, base: openArray[byte], own: Own
+): HandChanges =
   ## Compares `held`, the session's configuration, with the one that lcn-node set
   ## last. The hash in lcn-node.json does not tell: an upgrade that did not finish
-  ## has set another.
-  let heldDc = decode(LcnDaemonConfig, held.toOpenArrayByte(0, held.high)).valueOr:
+  ## has set another. `base`: `next` without the operator's own changes.
+  let heldDc = configFrom(held).valueOr:
     die("the session's configuration does not decode: " & error)
   let nextDc = decode(LcnDaemonConfig, next).valueOr:
     die("this build's configuration does not decode: " & error)
-  result.going = policyRules(heldDc).without(policyRules(nextDc))
-  n.noteSet(held)
-  let bytes = readOr(n.lastConfigPath, "")
-  var last = decode(LcnDaemonConfig, bytes.toOpenArrayByte(0, bytes.high)).valueOr:
+  let baseDc = decode(LcnDaemonConfig, base).valueOr:
+    die("this build's configuration does not decode: " & error)
+  result.going = policyRules(heldDc).without(policyRules(nextDc)).filterIt(
+      it.kind != LcnApRuleKind.lcn_Ap_deny
+    )
+  var last = configFrom(n.lastSet(held)).valueOr:
     result.any = true
     return
   result.known = true
@@ -998,8 +1617,10 @@ proc handChanges(n: Node, held: string, next: openArray[byte]): HandChanges =
       die("the configuration does not encode")
   result.any = bytesOf(last) != bytesOf(heldDc)
   result.going = result.going.without(policyRules(last))
-  result.back = policyRules(last).without(policyRules(heldDc))
-  result.back = result.back.without(result.back.without(policyRules(nextDc)))
+  let back = policyRules(last).without(policyRules(heldDc))
+  let returning = back.without(back.without(policyRules(nextDc)))
+  result.backFile = returning.without(policyRules(baseDc))
+  result.back = returning.without(result.backFile)
 
 proc countOf(rules: seq[LcnApRule], what: string): string =
   ## "2 policy rules WHAT (1 allow, 1 deny)"; a `$1` in WHAT is the ending of a verb.
@@ -1007,49 +1628,63 @@ proc countOf(rules: seq[LcnApRule], what: string): string =
     ["allow", "deny", "inspect", "issue", "revoke"]
   var kinds: seq[string]
   for k in LcnApRuleKind:
-    var count = 0
-    for r in rules:
-      if r.kind == k:
-        inc count
+    let count = rules.countIt(it.kind == k)
     if count > 0:
       kinds.add($count & " " & Names[k])
   let one = rules.len == 1
   $rules.len & (if one: " policy rule " else: " policy rules ") &
     what % (if one: "es" else: "") & " (" & kinds.join(", ") & ")"
 
-proc sayReplaced(n: Node, h: HandChanges, kept: string) =
-  ## For `h.any`. `kept`: the name in logs/ of the configuration that is replaced.
+proc sayReplaced(n: Node, h: HandChanges, kept: string, now: Side) =
+  ## For `h.any`. `kept`: the name in config/ of the configuration that is replaced.
   if h.known:
     say(
       "  the configuration was changed by hand (it is not the one lcn-node set last): " &
-        "it is replaced, and kept in logs/" & kept
+        "it is replaced, and kept in config/" & kept
     )
   else:
     say(
-      "  the configuration is replaced, and kept in logs/" & kept &
+      "  the configuration is replaced, and kept in config/" & kept &
         ". Whether it was changed by hand is not known: config/daemon-config.cbor, " &
         "the one lcn-node set last, cannot be read"
     )
+  let comes = proc(rules: seq[LcnApRule]): string =
+    if rules.len == 1: "comes back" else: "come back"
   if h.going.len > 0:
     let whose = if h.known: "of your own" else: "that this build does not set"
     say("  " & countOf(h.going, whose & " go$1 with it"))
-    var denies = 0
-    for r in h.going:
-      if r.kind == LcnApRuleKind.lcn_Ap_deny:
-        inc denies
-    if denies > 0:
-      say(
-        "  what the deny rule" & (if denies == 1: "" else: "s") &
-          " refused may be allowed again"
-      )
+    if h.known:
+      say("  to keep one, put its line into config/" & OwnChangesName & ":")
+      let heldDc = configFrom(readOr(n.dir / "config" / kept, "")).valueOr:
+        die("the replaced configuration cannot be read again: " & error)
+      let names = namesIn(heldDc, now, namesFor(now))
+      for r in h.going:
+        for x in apart(r):
+          let w = n.asLine(x, names)
+          say("    " & (if w.isOk: w.get.line.text else: shortDiag(x)))
   if h.back.len > 0:
-    let comes = if h.back.len == 1: "comes back" else: "come back"
-    say("  " & countOf(h.back, "of lcn-node's, changed or taken away by hand, " & comes))
-  if h.going.len > 0 or h.back.len > 0:
     say(
-      "  lcn-node sets its own policy at each start and upgrade; the rules from before: " &
-        "lcn-node" & n.dirArg & " ctl policy show --file " &
-        quoteShell(n.dir / "logs" / kept)
+      "  " &
+        countOf(
+          h.back, "of lcn-node's, changed or taken away by hand, " & comes(h.back)
+        )
+    )
+    say(
+      "  to keep away what such a rule allows, put a line with --kind deny into config/" &
+        OwnChangesName
+    )
+  if h.backFile.len > 0:
+    say(
+      "  " &
+        countOf(
+          h.backFile,
+          "of config/" & OwnChangesName & ", taken away by hand, " & comes(h.backFile),
+        ) & ": take the line out of the file too"
+    )
+  if h.going.len + h.back.len + h.backFile.len > 0:
+    say(
+      "  the rules from before: lcn-node" & n.dirArg & " ctl policy show --file " &
+        quoteShell(n.dir / "config" / kept)
     )
 
 proc setConfig(n: Node, bytes: openArray[byte], step = ""): string =
@@ -1155,13 +1790,20 @@ proc firstRun(n: Node, o: Opts): NodeConfig =
     instances = defaultInstanceNames(),
     genesisPath = genesisPath,
   )
-  let cfg = n.dir / "config" / "daemon-config.cbor"
-  writeAtomically(cfg, toStr(result.bytes))
+  let own = n.ownChanges(
+    result.bytes,
+    n.side(result.instances),
+    "",
+    "The node was not started. The next start makes the first run again.",
+  )
+  let cfg = n.lastConfigPath
+  writeAtomically(cfg, toStr(own.bytes))
   say(
-    "--- the daemon configuration: config/daemon-config.cbor (" & $result.bytes.len &
+    "--- the daemon configuration: config/daemon-config.cbor (" & $own.bytes.len &
       " bytes)"
   )
   printConfig(result)
+  n.sayOwn(own)
   if signals() > 0:
     interruptedBeforeStart()
 
@@ -1172,6 +1814,7 @@ proc firstRun(n: Node, o: Opts): NodeConfig =
     interruptedBeforeStart()
   if i.code != 0:
     die("logosctl init: " & why(i))
+  n.noteApplied(own)
   if signals() > 0:
     interruptedBeforeStart()
 
@@ -1231,15 +1874,8 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
     die("the configuration does not encode")
   let paths = pathsOf(c, n.build)
   let recorded = m{"configuration_blake3"}.getStr
-
-  if toStr(c.bytes) == held:
-    if readOr(n.lastConfigPath, "") != held:
-      writeAtomically(n.lastConfigPath, held)
-    if recorded != heldHash or kept.isNil or kept != paths:
-      m["configuration_blake3"] = %heldHash
-      m["paths"] = paths
-      writeAtomically(n.dir / JsonMarker, pretty(m) & "\n")
-    return c
+  n.clearOldWork()
+  n.moveReplaced()
 
   # The build that made the directory, run after another build's upgrade moved
   # the state: its instances are retired, and setting them again would only fail
@@ -1251,10 +1887,29 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
           t.to & ". Run `lcn-node" & n.dirArg & " upgrade` with the newer build."
       )
 
+  let base = c.bytes
+  let own = n.ownChanges(
+    base,
+    n.side(c.instances),
+    held,
+    "The node was not started, and nothing was changed.",
+  )
+  c.bytes = own.bytes
+  n.sayOwn(own)
+  if toStr(c.bytes) == held:
+    if readOr(n.lastConfigPath, "") != held:
+      writeAtomically(n.lastConfigPath, held)
+    n.noteApplied(own)
+    if recorded != heldHash or kept.isNil or kept != paths:
+      m["configuration_blake3"] = %heldHash
+      m["paths"] = paths
+      writeAtomically(n.dir / JsonMarker, pretty(m) & "\n")
+    return c
+
   say("--- the configuration logosd holds differs from this build's; it is set again:")
-  let hand = n.handChanges(held, c.bytes)
+  let hand = n.handChanges(held, c.bytes, base, own)
   if hand.any:
-    n.sayReplaced(hand, n.keepReplaced(held, "replaced"))
+    n.sayReplaced(hand, n.keepReplaced(held, "replaced"), n.side(c.instances))
   proc heldPath(key: string): string =
     case key
     of "module_host":
@@ -1285,10 +1940,14 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
       inc changed
   if changed == 0 and not hand.any:
     say(
-      "  no path differs: values logosd takes at each start do (grants, deadlines, " &
-        "provisioned values)"
+      if toStr(base) == held or own.changed:
+        "  no path differs: your own lines do"
+      else:
+        "  no path differs: values logosd takes at each start do (grants, deadlines, " &
+          "provisioned values)"
     )
   let setBytes = n.setConfig(c.bytes)
+  n.noteApplied(own)
   n.writeDiag()
   m["configuration_blake3"] = %blake3Hex(setBytes.toOpenArrayByte(0, setBytes.high))
   m["paths"] = paths
@@ -1574,6 +2233,23 @@ proc classification(r: JsonNode): string =
   if result.len == 0:
     result = "no classification"
 
+const RefusalsToStop = 10 ## logosd can refuse a call for a moment while it starts.
+
+proc refused(o: Outcome): bool =
+  o.reply{"code"}.getStr == "NOT_AUTHORISED"
+
+proc hidden(what, who: string): string =
+  ## The node may run, and lcn-node cannot see it.
+  "logosd refuses " & what & " to " & who &
+    " (NOT_AUTHORISED), so lcn-node cannot see that the node is ready. " & (
+    if hindering.len > 0:
+      "Take this out of config/" & OwnChangesName & ", or name the methods that it is " &
+        "for:\n  " & hindering.join("\n  ")
+    else:
+      "A deny rule in config/" & OwnChangesName & " can do that: lcn-node changes shows " &
+        "what each line gives"
+  )
+
 proc waitReady(
     n: Node, lg: var Logosd, module, instance: string, deadline: MonoTime
 ): (Waited, string) =
@@ -1582,6 +2258,8 @@ proc waitReady(
     return (wInterrupted, "")
   if lg.checkEnded(n):
     return (wEnded, "")
+  if st.refused:
+    return (wFailed, hidden("module status", config.CtlInstance))
   if st.code != 0:
     return (wFailed, "module status " & module & ": " & why(st))
   let r0 = st.reply{"result"}
@@ -1629,6 +2307,8 @@ proc waitReady(
       if waiting.len > 0:
         return (wFailed, notRecovered(waiting))
       return (wFailed, instance & " did not become ready within the startup timeout")
+    if w.refused:
+      return (wFailed, hidden("module wait", config.CtlInstance))
     return (wFailed, instance & ": " & why(w))
 
 proc waitDeliveryRunning(
@@ -1636,6 +2316,7 @@ proc waitDeliveryRunning(
 ): (Waited, string) =
   ## `delivery_module` starts its inner stack asynchronously after `_MODULE_init`
   ## (`ready` != `running`); poll `node_state` until `"running"`.
+  var refusals = 0
   while true:
     if signals() > 0:
       return (wInterrupted, "")
@@ -1665,6 +2346,9 @@ proc waitDeliveryRunning(
       if st == "failed":
         let reason = res{"reason"}.getStr("unknown reason")
         return (wFailed, "delivery inner node failed to start: " & reason)
+    refusals = (if r.refused: refusals + 1 else: 0)
+    if refusals >= RefusalsToStop:
+      return (wFailed, hidden("node_state of " & DeliveryModule, config.CliInstance))
     os.sleep(200)
 
 proc waitAllInstancesReady(
@@ -1672,6 +2356,7 @@ proc waitAllInstancesReady(
 ): (Waited, string) =
   let deadline = t0 + initDuration(seconds = timeoutS)
   let statusDeadline = t0 + initDuration(milliseconds = StatusTimeoutMs)
+  var refusals = 0
   while true:
     if signals() > 0:
       return (wInterrupted, "")
@@ -1683,6 +2368,9 @@ proc waitAllInstancesReady(
     if s.code == 0:
       lg.answered = true
       break
+    refusals = (if s.refused: refusals + 1 else: 0)
+    if refusals >= RefusalsToStop:
+      return (wFailed, hidden("status", config.CtlInstance))
     if getMonoTime() > statusDeadline:
       return (
         wFailed,
@@ -1913,7 +2601,7 @@ proc cmdRun(o: Opts) =
         "lcn-node: " & n.dir &
           " holds an unfinished first run; it is removed and made again"
       )
-      removeEntries(n.dir, lockToo = false)
+      removeEntries(n.dir, lockToo = false, keepOwn = true)
     c = n.firstRun(o)
   if signals() > 0:
     interruptedBeforeStart()
@@ -1928,42 +2616,21 @@ proc findModuleByName(
       return (true, m)
   (false, LcnAppModule())
 
-proc cmdUpgrade(o: Opts) =
-  ## State-preserving L3 upgrade via `state_transfers` (`mode: "move"`):
-  ## 1. Stop logosd cleanly if running (`daemon stop --wait`).
-  ## 2. Inspect existing `daemon-config.cbor` in `<data-dir>/session`.
-  ## 3. Identify every stateful module whose retained facts (library BLAKE3 hash,
-  ##    contract roots, config declaration, etc.) differ from this build.
-  ## 4. Mint a new generation instance name (`<base>_gN`) and emit a `move`
-  ##    `state_transfers` entry for each changed module.
-  ## 5. Apply via `logosctl daemon config set`, start logosd to execute the atomic
-  ##    state moves and verify all 7 instances reach `ready`, cleanly stop logosd,
-  ##    write the clean post-upgrade config (without already-applied transfers),
-  ##    and update `lcn-node.json`.
-  let n = resolveNode(o)
-  checkSessionPath(n)
-  checkAdx()
-  if classify(n.dir) != dsLater:
-    die(
-      n.dir & " holds no " & JsonMarker &
-        ": nothing to upgrade (run lcn-node first)"
-    )
-  discard lockLauncher(n.dir).valueOr:
-    die(error & ": stop the running launcher before upgrading")
-  installSignals()
+type UpgradePlan = object
+  marker: JsonNode
+  saved: SavedChoices
+  held: string ## the session's configuration
+  heldDc: LcnDaemonConfig
+  transfers: seq[LcnAppStateTransfer]
+  notes: seq[string]
+  config: NodeConfig ## this build's, with `transfers`
 
-  if sessionHeld(n.session):
-    say("lcn-node upgrade: stopping running logosd before applying state_transfers")
-    var runningLg = findDetachedLogosd(n)
-    let clean = n.stopNode(runningLg, 0)
-    if not runningLg.ended or not clean:
-      die("failed to cleanly stop running logosd before upgrade")
-
+proc planUpgrade(n: Node, state: string): UpgradePlan =
+  ## What this build would make of the node; it changes nothing. `state`: what an
+  ## interruption leaves.
   let m = readMarker(n.dir)
   let saved = readSavedChoices(n.dir, m)
-  # Before anything is written: a busy port must not leave a half-set upgrade.
-  checkPorts(saved.port, saved.blendPort, saved.metricsPort, saved.network)
-  let held = n.heldConfig(abortAt = 1)
+  let held = n.heldConfig(abortAt = 1, state = state)
   let heldDc = decode(LcnDaemonConfig, held.toOpenArrayByte(0, held.high)).valueOr:
     die("the session's daemon-config does not decode: " & error)
   let runtimeId = heldDc.runtime.runtime_instance_id
@@ -1974,44 +2641,33 @@ proc cmdUpgrade(o: Opts) =
   # replacement with empty state, and an applied one changes nothing
   # (HOST-CONFIG, "State transfer to a replacement instance").
   let pending = heldDc.state_transfers.get(@[])
+  let curInstances = activeInstances(heldDc, saved.instances)
 
-  # Discover authoritative active instance names from daemon-config.cbor.
-  var curInstances = saved.instances
-  block discoverActive:
-    let (hS, mS) = findModuleByName(heldMods, StorageModule)
-    if hS: curInstances.storage = mS.instance
-    let (hL, mL) = findModuleByName(heldMods, LezRlnModule)
-    if hL: curInstances.lezRln = mL.instance
-    let (hR, mR) = findModuleByName(heldMods, RlnModule)
-    if hR: curInstances.rln = mR.instance
-    let (hM, mM) = findModuleByName(heldMods, MembershipAllocModule)
-    if hM: curInstances.membershipAlloc = mM.instance
-    let (hD, mD) = findModuleByName(heldMods, DeliveryModule)
-    if hD: curInstances.delivery = mD.instance
-    let (hB, mB) = findModuleByName(heldMods, BlockchainModule)
-    if hB: curInstances.blockchain = mB.instance
-    let (hO, mO) = findModuleByName(heldMods, OpenmetricsModule)
-    if hO: curInstances.openmetrics = mO.instance
+  proc configWith(
+      instances: InstanceNames, transfers: seq[LcnAppStateTransfer]
+  ): NodeConfig =
+    configOf(
+      n,
+      port = saved.port,
+      blendPort = saved.blendPort,
+      metricsPort = saved.metricsPort,
+      network = saved.network,
+      instances = instances,
+      stateTransfers = transfers,
+      runtimeId = runtimeId,
+      genesisPath = saved.genesis,
+    )
 
-  let candCfg = configOf(
-    n,
-    port = saved.port,
-    blendPort = saved.blendPort,
-    metricsPort = saved.metricsPort,
-    network = saved.network,
-    instances = curInstances,
-    runtimeId = runtimeId,
-    genesisPath = saved.genesis,
-  )
+  let candCfg = configWith(curInstances, @[])
   let candDc = decode(LcnDaemonConfig, candCfg.bytes).valueOr:
     die("candidate daemon-config does not decode: " & error)
   let candMods = candDc.modules.get(@[])
 
   var newInstances = curInstances
   var transfers = pending
-  var upgradedNotes: seq[string] = @[]
+  var notes: seq[string] = @[]
   for t in pending:
-    upgradedNotes.add(
+    notes.add(
       "  " & t.`from` & " -> " & t.to & " (from an upgrade that did not finish)"
     )
 
@@ -2052,7 +2708,7 @@ proc cmdUpgrade(o: Opts) =
           ),
         )
       )
-      upgradedNotes.add(
+      notes.add(
         "  " & modName & ": " & oldMod.instance & " -> " & nextInst &
           " (state_transfers mode=move)"
       )
@@ -2065,34 +2721,187 @@ proc cmdUpgrade(o: Opts) =
   checkModule(BlockchainModule, BlockchainInstance, newInstances.blockchain)
   checkModule(OpenmetricsModule, OpenmetricsInstance, newInstances.openmetrics)
 
-  if transfers.len == 0:
-    say("lcn-node upgrade: all 7 modules match this build; no state_transfers needed")
-    let differs = toStr(candCfg.bytes) != held
-    var setBytes = held
-    if differs:
-      let hand = n.handChanges(held, candCfg.bytes)
-      let keptName = n.keepReplaced(held, "pre-upgrade")
-      if hand.any:
-        n.sayReplaced(hand, keptName)
+  UpgradePlan(
+    marker: m,
+    saved: saved,
+    held: held,
+    heldDc: heldDc,
+    transfers: transfers,
+    notes: notes,
+    config:
+      if transfers.len == 0:
+        candCfg
       else:
-        say("  the configuration before this upgrade is kept in logs/" & keptName)
-      setBytes = n.setConfig(candCfg.bytes)
+        configWith(newInstances, transfers),
+  )
+
+proc movedAllows(n: Node, own: Own, p: UpgradePlan): seq[string] =
+  ## [IMPL-DECISION G1426] The lines that would allow another version of a contract.
+  if not own.meanings.anyIt(it.current.len > 0):
+    return
+  let now = n.side(p.config.instances)
+  let names = namesFor(now)
+  let before = namesIn(p.heldDc, now, names)
+  for i, m in own.meanings:
+    let moved = m.movedTo(before, names)
+    if moved.isSome:
+      result.add(
+        "line " & $own.lines[i].number & ": " & moved.get & "\n    " & own.lines[i].text
+      )
+
+proc strings(j: JsonNode, key = ""): seq[(string, string)] =
+  ## Each text in `j` with the name of its field.
+  if j.isNil:
+    return
+  case j.kind
+  of JString:
+    result.add((key, j.getStr))
+  of JObject:
+    for k, v in j:
+      result.add(strings(v, k))
+  of JArray:
+    for v in j:
+      result.add(strings(v, key))
+  else:
+    discard
+
+proc sayGrants(n: Node, p: UpgradePlan) =
+  ## [IMPL-DECISION G1426] The grants that somebody issued to an instance which gets a
+  ## new name, or on its provider: they stay with the old one. Asked while a node
+  ## runs, before or after.
+  if p.transfers.len == 0:
+    return
+  let old = p.transfers.mapIt(it.`from`)
+  let ls = n.ctl(["module", "ls"], 15_000, abortAt = 1)
+  let grants = n.ctl(["grant", "ls", "--status", "active"], 15_000, abortAt = 1)
+  if ls.code != 0 or grants.code != 0:
+    # Without an `inspect` rule the Authority shows nobody its grants. Where no rule
+    # lets anybody issue one there are none.
+    if not grants.aborted and
+        policyRules(p.heldDc).anyIt(it.kind == LcnApRuleKind.lcn_Ap_issue):
+      say(
+        "  grants that were issued by hand to an instance that gets a new name end with " &
+          "it. They cannot be listed: " & why(if ls.code != 0: ls else: grants)
+      )
+    return
+  var present: HashSet[string]
+  for record in ls.reply{"result"}.getElems & ls.reply{"result", "modules"}.getElems:
+    let texts = strings(record)
+    if not texts.anyIt(it[0] == "module_instance_id" and it[1] in old):
+      for (k, v) in texts:
+        if k == "module_provider_id":
+          present.incl(v)
+  var lines: seq[string]
+  for g in grants.reply{"result", "grants"}.getElems:
+    if g{"issuer", "kind"}.getStr != "module":
+      continue
+    let target = g{"target", "module_instance_id"}.getStr
+    let its = strings(g{"scopes"})
+    if target in old or its.anyIt(it[1] in old) or (
+      present.len > 0 and
+      its.anyIt(it[0] == "module_provider_id" and it[1] notin present)
+    ):
+      lines.add(
+        "    " & g{"grant_id"}.getStr & ", for " & target & ": " &
+          g{"scopes"}.getElems.mapIt(it{"kind"}.getStr).join(", ")
+      )
+  if lines.len > 0:
+    say(
+      "  grants issued by hand that name an instance which gets a new name. They are not " &
+        "carried over; issue them again (lcn-node" & n.dirArg & " ctl grant issue):"
+    )
+    for l in lines:
+      say(l)
+
+proc cmdUpgrade(o: Opts) =
+  ## State-preserving L3 upgrade via `state_transfers` (`mode: "move"`):
+  ## 1. Check config/own-changes, with the deny rules of the running node, against
+  ##    this build. Then stop logosd cleanly if it runs (`daemon stop --wait`).
+  ## 2. Inspect existing `daemon-config.cbor` in `<data-dir>/session`.
+  ## 3. Identify every stateful module whose retained facts (library BLAKE3 hash,
+  ##    contract roots, config declaration, etc.) differ from this build.
+  ## 4. Mint a new generation instance name (`<base>_gN`) and emit a `move`
+  ##    `state_transfers` entry for each changed module.
+  ## 5. Apply via `logosctl daemon config set`, start logosd to execute the atomic
+  ##    state moves and verify all 7 instances reach `ready`, cleanly stop logosd,
+  ##    write the clean post-upgrade config (without already-applied transfers),
+  ##    and update `lcn-node.json`.
+  let n = resolveNode(o)
+  checkSessionPath(n)
+  checkAdx()
+  if classify(n.dir) != dsLater:
+    die(n.dir & " holds no " & JsonMarker & ": nothing to upgrade (run lcn-node first)")
+  discard lockLauncher(n.dir).valueOr:
+    die(error & ": stop the running launcher before upgrading")
+  installSignals()
+  n.clearOldWork()
+
+  let ran = sessionHeld(n.session)
+  if ran:
+    const Runs = "The node still runs, and nothing was changed."
+    let p = n.planUpgrade(Runs)
+    let own = n.ownOf(p.config.bytes, n.side(p.config.instances), p.held)
+    if own.aborted or signals() > 0:
+      interrupted(Runs)
+    if own.faults.len > 0:
+      own.dieOfFaults(Runs)
+    n.sayGrants(p)
+    say("lcn-node upgrade: stopping running logosd before applying state_transfers")
+    var runningLg = findDetachedLogosd(n)
+    let clean = n.stopNode(runningLg, 0)
+    if not runningLg.ended or not clean:
+      die("failed to cleanly stop running logosd before upgrade")
+
+  let p = n.planUpgrade(BeforeStart)
+  # Before anything is written: a busy port must not leave a half-set upgrade.
+  checkPorts(p.saved.port, p.saved.blendPort, p.saved.metricsPort, p.saved.network)
+  n.moveReplaced()
+  let now = n.side(p.config.instances)
+  let base = p.config.bytes
+  let own = n.ownChanges(
+    base,
+    now,
+    p.held,
+    if ran:
+      "The node is stopped, and its configuration was not changed: the build that it ran " &
+        "with starts it again."
+    else:
+      "Nothing was changed.",
+  )
+
+  if p.transfers.len == 0:
+    say("lcn-node upgrade: all 7 modules match this build; no state_transfers needed")
+    n.sayOwn(own)
+    for x in n.movedAllows(own, p):
+      say("  " & x)
+    let differs = toStr(own.bytes) != p.held
+    var setBytes = p.held
+    if differs:
+      let hand = n.handChanges(p.held, own.bytes, base, own)
+      let keptName = n.keepReplaced(p.held, "pre-upgrade")
+      if hand.any:
+        n.sayReplaced(hand, keptName, now)
+      else:
+        say("  the configuration before this upgrade is kept in config/" & keptName)
+      setBytes = n.setConfig(own.bytes)
+    n.noteApplied(own)
     # The session holds this build's configuration, and the marker can name another
     # build or other instances all the same: for one, an upgrade that ended after its
     # last set wrote neither the marker nor the readable copy. A start then refuses
     # the directory.
     let stale =
-      m["fingerprint"] != fingerprint(candCfg) or saved.instances != candCfg.instances
+      p.marker["fingerprint"] != fingerprint(p.config) or
+      p.saved.instances != p.config.instances
     if differs or stale:
       n.writeDiag()
       writeAtomically(
         n.dir / JsonMarker,
         pretty(
           markerOf(
-            candCfg,
+            p.config,
             n.build,
             blake3Hex(setBytes.toOpenArrayByte(0, setBytes.high)),
-            genesis = saved.genesis,
+            genesis = p.saved.genesis,
           )
         ) & "\n",
       )
@@ -2105,33 +2914,33 @@ proc cmdUpgrade(o: Opts) =
       )
     quit(0)
 
-  say("lcn-node upgrade: migrating " & $transfers.len & " module(s) with state_transfers:")
-  for line in upgradedNotes:
-    say(line)
-
-  let upgradeCfg = configOf(
-    n,
-    port = saved.port,
-    blendPort = saved.blendPort,
-    metricsPort = saved.metricsPort,
-    network = saved.network,
-    instances = newInstances,
-    stateTransfers = transfers,
-    runtimeId = runtimeId,
-    genesisPath = saved.genesis,
-  )
-  let hand = n.handChanges(held, upgradeCfg.bytes)
-  let keptName = n.keepReplaced(held, "pre-upgrade")
-  if hand.any:
-    n.sayReplaced(hand, keptName)
-  else:
-    say("  the configuration before this upgrade is kept in logs/" & keptName)
   say(
-    "  the state is moved, not copied: the way back is a copy of " & n.session /
-      "state made while the node was stopped"
+    "lcn-node upgrade: migrating " & $p.transfers.len &
+      " module(s) with state_transfers:"
+  )
+  for line in p.notes:
+    say(line)
+  n.sayOwn(own)
+  for x in n.movedAllows(own, p):
+    say("  " & x)
+  let hand = n.handChanges(p.held, own.bytes, base, own)
+  let keptName = n.keepReplaced(p.held, "pre-upgrade")
+  if hand.any:
+    n.sayReplaced(hand, keptName, now)
+  else:
+    say("  the configuration before this upgrade is kept in config/" & keptName)
+  say(
+    "  the state is moved, not copied: the way back is a copy of " & n.session / "state" &
+      " made while the node was stopped"
+  )
+  say(
+    "  what was set on the running node with `config stage` or `permissions set` does not go " &
+      "with the state: a value is this build's again (a line in config/" & OwnChangesName &
+      " keeps it), and a permission that was taken away is given again"
   )
   say("--- applying upgrade daemon-config.cbor via logosctl daemon config set")
-  discard n.setConfig(upgradeCfg.bytes)
+  discard n.setConfig(own.bytes)
+  n.noteApplied(own)
 
   let t0 = getMonoTime()
   var lg = startLogosd(n)
@@ -2139,7 +2948,7 @@ proc cmdUpgrade(o: Opts) =
     "--- logosd started (pid " & $lg.pid &
       ") to execute state_transfers and verify all 7 modules reach ready"
   )
-  let (outcome, failure) = n.waitAllInstancesReady(upgradeCfg, lg, t0, o.startupTimeoutS)
+  let (outcome, failure) = n.waitAllInstancesReady(p.config, lg, t0, o.startupTimeoutS)
   if outcome != wReady:
     if outcome == wInterrupted:
       say("lcn-node upgrade: " & signalName(firstSignal) & " during upgrade")
@@ -2155,7 +2964,7 @@ proc cmdUpgrade(o: Opts) =
     finish(1)
 
   # Confirm transferred state directories exist under the new generation instance names.
-  for tr in transfers:
+  for tr in p.transfers:
     let dstState = n.session / "state" / "modules" / tr.to
     if not dirExists(dstState):
       discard n.stopNode(lg, signals())
@@ -2164,6 +2973,8 @@ proc cmdUpgrade(o: Opts) =
           " does not exist"
       )
     say("  verified preserved state directory: session/state/modules/" & tr.to)
+  if not ran:
+    n.sayGrants(p)
 
   say("--- all 7 modules ready after upgrade; stopping logosd cleanly")
   let cleanStop = n.stopNode(lg, signals())
@@ -2174,21 +2985,32 @@ proc cmdUpgrade(o: Opts) =
   # and update lcn-node.json so normal `lcn-node` runs match immediately.
   let cleanCfg = configOf(
     n,
-    port = saved.port,
-    blendPort = saved.blendPort,
-    metricsPort = saved.metricsPort,
-    network = saved.network,
-    instances = newInstances,
-    runtimeId = runtimeId,
-    genesisPath = saved.genesis,
+    port = p.saved.port,
+    blendPort = p.saved.blendPort,
+    metricsPort = p.saved.metricsPort,
+    network = p.saved.network,
+    instances = p.config.instances,
+    runtimeId = p.heldDc.runtime.runtime_instance_id,
+    genesisPath = p.saved.genesis,
   )
-  # Somebody may have changed it while logosd ran for the upgrade.
-  let ran = n.heldConfig(abortAt = 0)
-  let handAfter = n.handChanges(ran, cleanCfg.bytes)
-  if handAfter.any:
+  # Somebody may have changed it, or the file, while logosd ran for the upgrade.
+  let after = n.heldConfig(abortAt = 0)
+  let ownAfter = n.ownChanges(
+    cleanCfg.bytes,
+    now,
+    after,
+    "The state was moved already. Run `lcn-node" & n.dirArg &
+      " upgrade` again to finish.",
+  )
+  let handAfter = n.handChanges(after, ownAfter.bytes, cleanCfg.bytes, ownAfter)
+  if handAfter.any or ownAfter.changed:
     say("--- the configuration, after the upgrade:")
-    n.sayReplaced(handAfter, n.keepReplaced(ran, "replaced"))
-  let heldAfter = n.setConfig(cleanCfg.bytes, " (post-upgrade cleanup)")
+  if ownAfter.changed:
+    n.sayOwn(ownAfter)
+  if handAfter.any:
+    n.sayReplaced(handAfter, n.keepReplaced(after, "replaced"), now)
+  let heldAfter = n.setConfig(ownAfter.bytes, " (post-upgrade cleanup)")
+  n.noteApplied(ownAfter)
   n.writeDiag()
   writeAtomically(
     n.dir / JsonMarker,
@@ -2197,7 +3019,7 @@ proc cmdUpgrade(o: Opts) =
         cleanCfg,
         n.build,
         blake3Hex(heldAfter.toOpenArrayByte(0, heldAfter.high)),
-        genesis = saved.genesis,
+        genesis = p.saved.genesis,
       )
     ) & "\n",
   )
@@ -2222,47 +3044,203 @@ proc cmdStop(o: Opts) =
   let clean = n.stopNode(lg, 0)
   quit(if lg.ended and clean: 0 else: 1)
 
-proc sayHowLong(n: Node, args: seq[string]) =
-  ## Before `logosctl` changes this node's policy or replaces its configuration: how
-  ## long that holds. On stderr: the answer on stdout is `logosctl`'s alone.
-  # Read as `logosctl` reads it (`--file FILE`, `--file=FILE`); what it refuses
-  # changes nothing.
-  let line = parseLine(args).valueOr:
-    return
-  let what =
-    case line.path
-    of "policy add-rule", "policy remove-rule", "policy replace": "policy"
-    of "daemon config set": "configuration"
-    else: return
+proc onThisSession(n: Node, line: Line): bool =
+  ## Whether a command changes this node: another file, such as a copy in
+  ## config/replaced/, is not what the node runs on.
+  if "session-dir" in line.opts:
+    return false
   for file in line.opts.getOrDefault("file"):
-    # Another file, such as a copy in logs/, is not what the node runs on.
     try:
       if not sameFile(file, n.session / "daemon-config.cbor"):
-        return
+        return false
     except CatchableError:
-      return
+      return false
+  true
+
+proc remark(text: string) =
+  ## On stderr: the answer on stdout is `logosctl`'s alone.
   try:
-    stderr.writeLine(
-      "lcn-node: a change to the " & what & " holds until this node's next start or " &
-        "upgrade: lcn-node sets its own " & what & " then, and keeps the replaced one in logs/"
-    )
+    stderr.writeLine("lcn-node: " & text)
     stderr.flushFile()
   except IOError:
     discard
 
+proc sayHowLong(n: Node, line: Line) =
+  ## Before `logosctl` changes this node's policy or replaces its configuration: how
+  ## long that holds.
+  case line.path
+  of "policy remove-rule":
+    remark(
+      "a rule that lcn-node or a line of config/" & OwnChangesName &
+        " gives comes back at the next start: " &
+        "take the line out too, or put one with --kind deny there"
+    )
+  of "policy replace", "daemon config set":
+    let what = if line.path == "policy replace": "policy" else: "configuration"
+    remark(
+      "a change to the " & what &
+        " holds until this node's next start or upgrade: lcn-node sets its own " &
+        what & " then, with the lines of config/" & OwnChangesName &
+        " and the deny rules that were added, and keeps the replaced one in config/" &
+        ReplacedDir & "/"
+    )
+  else:
+    discard
+
+proc runOwn(n: Node, args: seq[string], line: Line): seq[string] =
+  ## [IMPL-DECISION G1426] `policy add-rule` and `daemon config module-config` with the
+  ## names of config/own-changes, so that a line can be tried on the node first.
+  ## Returns the words of the last command to run.
+  var its = line
+  var kept: seq[string]
+  for name in ["timeout", "file"]:
+    for value in line.opts.getOrDefault(name):
+      kept.add("--" & name & "=" & value)
+    its.opts.del(name)
+  for name in ["json", "text", "merge-into-existing"]:
+    if name in line.flags:
+      kept.add("--" & name)
+      its.flags.excl(name)
+  installSignals()
+  let held = configFrom(n.heldConfig(state = "nothing was changed")).valueOr:
+    die("the session's configuration does not decode: " & error)
+  let now = Side(paths: n.build.paths, instances: defaultInstanceNames())
+  let names = namesIn(held, now, namesFor(now))
+  let m = meaningOf(its, names)
+  if m.faults.len > 0:
+    for f in m.faults:
+      remark(f)
+    remark(
+      "logosctl gets the command as you typed it. As a line of config/" & OwnChangesName &
+        " it would stop the start"
+    )
+  for (was, present) in m.renamed:
+    remark(was & " is " & present & " now")
+  for note in m.notes:
+    remark(note)
+  if line.path == ModuleConfig:
+    remark(
+      "lcn-node sets its own configuration at the next start, and this setting is gone " &
+        "then: write the command as a line into config/" & OwnChangesName & " to keep it"
+    )
+  elif m.kind == "deny":
+    remark(
+      "this node's next start or upgrade writes this rule into config/" & OwnChangesName &
+        ", so it lasts" &
+        (if m.faults.len > 0: "; it stops when no line can say the rule" else: "")
+    )
+  else:
+    remark(
+      "this rule holds until this node's next start or upgrade: write the command as a " &
+        "line into config/" & OwnChangesName & " to keep it"
+    )
+  if m.faults.len > 0:
+    return args
+  for i in 0 ..< m.commands.high:
+    let o = await(
+      spawnChild(@[n.build.logosctl, "--session-dir", n.session] & m.commands[i] & kept),
+      600_000,
+      abortAt = 1,
+    )
+    if o.code != 0:
+      stdout.write(o.output)
+      stderr.write(o.errors)
+      remark(
+        (
+          if i == 0: "no version has the rule"
+          else: "only " & $i & " of " & $m.commands.len & " versions have the rule"
+        ) & ". Run the command again when the cause is gone"
+      )
+      quit(if o.code > 0: o.code else: 1)
+  m.commands[^1] & kept
+
 proc cmdCtl(o: Opts) =
-  let n = resolveNode(o, needBuild = false)
+  var n = resolveNode(o, needBuild = false)
   if not fileExists(n.dir / JsonMarker):
     die(
       n.dir & " holds no " & JsonMarker & ": no node was made there (lcn-node" & n.dirArg &
         " makes one)"
     )
   let logosctl = envPath("LCN_NODE_LOGOSCTL")
-  n.sayHowLong(o.rest)
-  let argv = @[logosctl, "--session-dir", n.session] & o.rest
+  var args = o.rest
+  # Read as `logosctl` reads it (`--file FILE`, `--file=FILE`); what it refuses changes
+  # nothing.
+  let line = parseLine(args)
+  if line.isOk and n.onThisSession(line.get):
+    if line.get.path in [AddRule, ModuleConfig]:
+      n.build = buildFromEnv()
+      args = n.runOwn(args, line.get)
+    else:
+      n.sayHowLong(line.get)
+  let argv = @[logosctl, "--session-dir", n.session] & args
   let cargv = allocCStringArray(argv)
   discard execv(cstring(logosctl), cargv)
   die("cannot run " & logosctl & ": " & $strerror(errno))
+
+proc cmdChanges(o: Opts) =
+  ## Checks config/own-changes as a start or an upgrade would, and says what each line
+  ## gives. It sets nothing, and the node can run.
+  let n = resolveNode(o)
+  if classify(n.dir) != dsLater:
+    die(
+      n.dir & " holds no " & JsonMarker & ": no node was made there (lcn-node" & n.dirArg &
+        " makes one)"
+    )
+  installSignals()
+  const Nothing = "nothing was changed"
+  let p = n.planUpgrade(Nothing)
+  let own = n.ownOf(p.config.bytes, n.side(p.config.instances), p.held)
+  if own.aborted:
+    interrupted(Nothing)
+  if own.file.isNone and own.faults.len == 0:
+    say(
+      "lcn-node: there is no " & n.ownPath &
+        " yet. The next start makes it, with the format"
+    )
+  else:
+    say("lcn-node: " & n.ownPath & ": " & plural(own.lines.len, "line"))
+  if p.transfers.len > 0:
+    say("  checked for this build, whose `upgrade` gives new names:")
+    for t in p.transfers:
+      say("    " & t.`from` & " -> " & t.to)
+  let notes = own.notes & own.interfacesLeft
+  for i, line in own.lines:
+    say("line " & $line.number & ": " & said(line.text))
+    let m = own.meanings[i]
+    if line.taken:
+      say("  written by lcn-node: the rule was set with logosctl")
+    for (was, present) in m.renamed:
+      say("  " & was & " -> " & present)
+    for note in m.unchecked & m.notes:
+      say("  " & note)
+    for (at, note) in notes:
+      if at == i:
+        say("  " & note)
+    if i in own.controls:
+      say("  gives control of the Runtime")
+    if m.deliveryState or m.control:
+      say("  can keep lcn-node from seeing that the node is ready: a start would stop")
+  if own.faults.len > 0:
+    die(
+      own.faults.join("\n") &
+        "\nThe next start or upgrade with this build stops there and changes nothing."
+    )
+  for x in n.movedAllows(own, p):
+    say(x)
+  if own.taken.len > 0:
+    say("set with logosctl, and not in the file yet. The next start or upgrade writes:")
+    for text in own.taken:
+      say("  " & text)
+  let hand = n.handChanges(p.held, own.bytes, p.config.bytes, own)
+  if hand.known and hand.going.len > 0:
+    say(
+      "  " & countOf(hand.going, "of your own go$1 at the next start: not in the file")
+    )
+  let present = own.lines.mapIt(it.text).toHashSet
+  for l in ownLines(readOr(n.appliedPath, "")):
+    if l.text notin present:
+      say("taken out of the file, in force until the next start: " & said(l.text))
+  quit(0)
 
 proc cmdReset(o: Opts) =
   let n = resolveNode(o, needBuild = false)
@@ -2281,6 +3259,12 @@ proc cmdReset(o: Opts) =
   say("lcn-node reset removes from " & n.dir & ":")
   say("  session/ (logosd's session: the node's chain and all module state),")
   say("  config/, logs/, " & JsonMarker & ", and the launcher's lock;")
+  if fileExists(n.ownPath):
+    let own = ownLines(readOr(n.ownPath, "")).len
+    say(
+      "  with config/ goes config/" & OwnChangesName & ", your own rules and settings (" &
+        $own & " line" & (if own == 1: "" else: "s") & "): copy it first to keep them;"
+    )
   say("  then the directory itself, if nothing else is left in it.")
   if not o.yes:
     try:
@@ -2369,7 +3353,7 @@ proc parseArgs(): Opts =
         die("unknown option " & a & "\n" & Usage)
       result.given.add(key)
     elif result.cmd.len == 0:
-      if a notin ["run", "upgrade", "stop", "ctl", "reset"]:
+      if a notin ["run", "upgrade", "stop", "ctl", "changes", "reset"]:
         die("unknown command " & a & "\n" & Usage)
       result.cmd = a
     else:
@@ -2405,6 +3389,7 @@ proc main() =
     of "upgrade": cmdUpgrade(o)
     of "stop": cmdStop(o)
     of "ctl": cmdCtl(o)
+    of "changes": cmdChanges(o)
     of "reset": cmdReset(o)
     else: die(Usage)
   except CatchableError as e:

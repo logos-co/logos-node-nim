@@ -63,6 +63,7 @@ let
       dir ? "src",
       main,
       output,
+      extraSources ? [ ],
       nativeBuildInputs ? [ ],
       installPhase,
       passthru ? { },
@@ -77,10 +78,13 @@ let
       version = "0.5.0";
       src = lib.fileset.toSource {
         root = ./..;
-        fileset = lib.fileset.unions [
-          ../src/nodelib.nim
-          ../${dir}/${main}.nim
-        ];
+        fileset = lib.fileset.unions (
+          [
+            ../src/nodelib.nim
+            ../${dir}/${main}.nim
+          ]
+          ++ extraSources
+        );
       };
       buildPhase = ''
         runHook preBuild
@@ -148,12 +152,25 @@ let
     '';
   };
 
+  # tests/own_changes_check.nim: run by the flake check `own-changes`, not part of lcn-node.
+  own-changes-check = nimProgram {
+    pname = "lcn-node-own-changes-check";
+    dir = "tests";
+    main = "own_changes_check";
+    output = "own-changes-check";
+    extraSources = [ ../src/ownchanges.nim ];
+    installPhase = ''
+      install -Dm755 build/own-changes-check $out/bin/own-changes-check
+    '';
+  };
+
   lcn-node = nimProgram {
     pname = "lcn-node";
     main = "lcn_node";
     output = "lcn-node";
+    extraSources = [ ../src/ownchanges.nim ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
-    passthru = { inherit policy-check; };
+    passthru = { inherit policy-check own-changes-check; };
     installPhase = ''
       install -Dm755 build/lcn-node $out/libexec/lcn-node
       makeWrapper $out/libexec/lcn-node $out/bin/lcn-node \

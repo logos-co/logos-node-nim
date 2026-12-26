@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ported 25-case launcher lifecycle check suite for lcn-node L3
+# Ported 29-case launcher lifecycle check suite for lcn-node L3
 # (7 modules: storage, lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics;
 # W3-S orchestrated stop + state-preserving `lcn-node upgrade`).
 #
@@ -436,7 +436,7 @@ if ready && grep -q "set again" "$LOUT" && grep -q "the storage library: .* -> $
       grep -q "changed by hand" "$LOUT" &&
       grep -q "the storage library: $LC/storage-copy/.* -> " "$LOUT" && all_ready "$D1" &&
       stop_run && [ "$LCODE" = 0 ]; then
-      kept=$(ls "$D1"/logs/replaced-configuration-*.cbor 2>/dev/null | head -1)
+      kept=$(ls "$D1"/config/replaced/replaced-configuration-*.cbor 2>/dev/null | head -1)
       grep "changed by hand" "$LOUT"
       if [ -n "$kept" ] && cmp -s "$kept" "$LC/copy-config.cbor" &&
         [ "$(stat -c %a "$kept" 2>/dev/null || stat -f %Lp "$kept")" = 600 ]; then
@@ -997,12 +997,13 @@ else
 fi
 
 # --- 23. An upgrade with nothing to move ----------------------------------------
-# Two policy rules of an operator's own, one allow and one deny, on the first
-# contract of the launcher's policy. With `--file FILE` they go into FILE, else
-# to the running node.
+DC1=$D1/session/daemon-config.cbor
+OWN=$D1/config/own-changes
+# Two policy rules of an operator's own, one allow and one deny. With `--file FILE`
+# they go into FILE, else to the running node.
 own_rules() {
   local root kind
-  root=$(lj "$D1" policy show --file "$DC1" | jq -r '[.. | objects | .schema_root? | strings][0]')
+  root=$(jq -r .fingerprint.openmetrics_primary_root "$D1/lcn-node.json")
   for kind in allow deny; do
     lj "$D1" policy add-rule "$@" --kind $kind --subject-instance lcn_call --contract "$root" \
       --action call --provider openmetrics >/dev/null || { echo "  the $kind rule is refused"; return 1; }
@@ -1012,31 +1013,68 @@ rules_in() {
   lj "$D1" policy show --file "$1" |
     jq '[.. | objects | select(.kind? == "allow" or .kind? == "deny")] | length'
 }
-kept_files() { find "$D1/logs" -name "$1-configuration-*.cbor" | sort; }
+kept_files() { find "$D1/config/replaced" -name "$1-configuration-*.cbor" 2>/dev/null | sort; }
 mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-DC1=$D1/session/daemon-config.cbor
+own_lines() { printf '# mine\n' >"$OWN" && for l in "$@"; do printf '%s\n' "$l" >>"$OWN"; done; }
+own_text() { sed 's/^/  | /' "$OWN"; }
+own_count() { grep -vc '^#\|^$' "$OWN"; }
+# Rules for these tests, as an operator writes them.
+DENY="policy add-rule --kind deny --subject-instance lcn_call --action call"
+UPLOAD="$DENY --contract storage_module --method storage.upload_init --provider storage"
+INFO="$DENY --contract blockchain_module --method node_info"
+BALANCE="$DENY --contract blockchain_module --method balance"
+OMDENY="--kind deny .*--contract openmetrics_module .*openmetrics"
+refused_in() { # METHOD "v3 v2 v1" [ARG...]: refused in each of these versions
+  local v m=$1 versions=$2 code
+  shift 2
+  for v in $versions; do
+    code=$(lj "$D1" call blockchain_module "$m" "$@" --contract "$(jq -r ".fingerprint.blockchain_${v}_root" "$D1/lcn-node.json")" | jq -r .code)
+    [ "$code" = NOT_AUTHORISED ] || { echo "  $m in $v: $code"; return 1; }
+  done
+}
+info_refused() { refused_in node_info "$1"; }
+balance_refused() {
+  refused_in balance "$1" "address=$(lj "$D1" call blockchain_module known_addresses | jq -r '.result.addresses[0]')"
+}
+level_warns() { # INSTANCE: its log.level is "warn"; the value is CBOR in hex, "level" and then "warn"
+  lj "$D1" config get "$1" | jq -r .result.state.current.value | grep -q 6c6576656c647761726e ||
+    { echo "  the setting is not in force on $1"; return 1; }
+}
+upload_code() { lj "$D1" call storage_module storage.upload_init | jq -r '.code // "none"'; }
+upload_refused() { [ "$(upload_code)" = NOT_AUTHORISED ] || { echo "  storage.upload_init: $(upload_code)"; return 1; }; }
 
 step "check 23: an upgrade with nothing to move keeps the configuration it replaces"
 c23() {
   local own kept
+  # The starts before made the file, with comments alone.
+  [ "$(mode_of "$OWN")" = 600 ] && [ "$(own_count)" = 0 ] || { echo "  $OWN: $(mode_of "$OWN")"; return 1; }
   own=$(rules_in "$DC1") && [ "$own" -gt 0 ] || return 1
   own_rules --file "$DC1" || return 1
   [ "$(rules_in "$DC1")" = $((own + 2)) ] || return 1
   cp "$DC1" "$LC/own-rules.cbor"
+  # As an earlier lcn-node kept them.
+  cp "$DC1" "$D1/logs/pre-upgrade-configuration-20260101-000000.cbor"
   launch upgsame23 "$D1" upgrade
   await_exit 120
   cat "$LOUT"
   [ "$LCODE" = 0 ] && grep -q "all 7 modules match this build" "$LOUT" || return 1
-  [ "$(rules_in "$DC1")" = "$own" ] || return 1
+  # The deny rule is a line now, and holds; the allow rule goes.
+  [ "$(rules_in "$DC1")" = $((own + 1)) ] && [ "$(own_count)" = 1 ] && grep -q -- "$OMDENY" "$OWN" ||
+    { own_text; return 1; }
+  [ -e "$D1/config/replaced/pre-upgrade-configuration-20260101-000000.cbor" ] &&
+    rm "$D1/config/replaced/pre-upgrade-configuration-20260101-000000.cbor" || return 1
   kept=$(kept_files pre-upgrade)
   [ -n "$kept" ] || { echo "  no copy is kept"; return 1; }
-  cmp "$kept" "$LC/own-rules.cbor" && [ "$(mode_of "$kept")" = 600 ] || return 1
-  grep -q "kept in logs/${kept##*/}" "$LOUT" || return 1
+  cmp "$kept" "$LC/own-rules.cbor" && [ "$(mode_of "$kept")" = 600 ] &&
+    [ "$(mode_of "$D1/config/replaced")" = 700 ] || return 1
+  grep -q "kept in config/replaced/${kept##*/}" "$LOUT" || return 1
+  [ -z "$(find "$D1/logs" -name '*.cbor')" ] || { echo "  a configuration in logs/"; return 1; }
   # Nothing to replace: no other copy.
   launch upgnone23 "$D1" upgrade
   await_exit 120
   cat "$LOUT"
-  [ "$LCODE" = 0 ] && ! grep -q "kept in logs/" "$LOUT" && [ "$(kept_files pre-upgrade)" = "$kept" ]
+  [ "$LCODE" = 0 ] && ! grep -q "kept in config/replaced/" "$LOUT" && [ "$(kept_files pre-upgrade)" = "$kept" ] &&
+    [ "$(own_count)" = 1 ]
 }
 if c23; then
   pass 23 "the replaced configuration is kept 0600 with the operator's rules; with nothing to replace, no copy"
@@ -1045,34 +1083,64 @@ else
 fi
 leftover
 
-# --- 24. The operator's own rules are named when they go -----------------------
-step "check 24: a start and an upgrade name the policy rules that they replace"
-GONE="2 policy rules of your own go with it (1 allow, 1 deny)"
+# --- 24. The operator's own rules: a deny stays, an allow is named -------------
+step "check 24: a start and an upgrade write a deny rule into the file and name the other rules that they replace"
+GONE="1 policy rule of your own goes with it (1 allow)"
 c24() {
-  local own kept shown
+  local own kept shown before
+  # Taken out of the file: it goes, and that is said.
+  own_lines
+  launch gone24 "$D1" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && grep -q "taken out of config/own-changes" "$LOUT" && [ "$(own_count)" = 0 ] || return 1
   own=$(rules_in "$DC1") && [ "$own" -gt 0 ] || return 1
   # Added to the running node: logosd writes them into the same file. ctl says on
   # stderr how long they hold, for this node's own configuration only.
   launch rules24 "$D1"
   ready && own_rules 2>"$LC/ctl24.err" && stop_run && [ "$LCODE" = 0 ] || return 1
-  [ "$(grep -c "holds until this node's next start or upgrade" "$LC/ctl24.err")" = 2 ] || return 1
+  [ "$(grep -c "holds until this node's next start or upgrade" "$LC/ctl24.err")" = 1 ] &&
+    [ "$(grep -c "writes this rule into config/own-changes" "$LC/ctl24.err")" = 1 ] || { cat "$LC/ctl24.err"; return 1; }
   cp "$DC1" "$LC/other24.cbor"
   own_rules --file "$LC/other24.cbor" 2>"$LC/ctl24.err" || return 1
   cp "$DC1" "$LC/other24.cbor"
   own_rules "--file=$LC/other24.cbor" 2>>"$LC/ctl24.err" || return 1
-  ! grep -q "holds until" "$LC/ctl24.err" || return 1
+  ! grep -q "lcn-node:" "$LC/ctl24.err" || return 1
   [ "$(rules_in "$DC1")" = $((own + 2)) ] || return 1
-  launch start24 "$D1"
+  # The operator writes into the file while lcn-node reads the rule to add: both
+  # changes stay. (logosctl runs between the two.)
+  cat >"$LC/logosctl-edits" <<END
+#!$(command -v bash)
+case " \$* " in *"/rule.cbor "*)
+  [ -e "$LC/edited24" ] || { touch "$LC/edited24"; printf '# meanwhile' >>"$OWN"; } ;;
+esac
+exec "$P_LOGOSCTL" "\$@"
+END
+  chmod +x "$LC/logosctl-edits"
+  launch_inner start24 "$D1" "LCN_NODE_LOGOSCTL=$LC/logosctl-edits"
   ready && all_ready "$D1" && stop_run && [ "$LCODE" = 0 ] || return 1
-  grep "changed by hand\|policy rule\|deny rule\|own policy" "$LOUT"
+  grep "own-changes\|changed by hand\|policy rule\|deny rule" "$LOUT"
   grep -q "changed by hand" "$LOUT" && grep -qF "$GONE" "$LOUT" &&
-    grep -q "the deny rule refused may be allowed again" "$LOUT" &&
+    grep -q -- "--kind allow .*--contract openmetrics_module .*openmetrics" "$LOUT" &&
+    grep -q "1 deny rule set with logosctl: written into config/own-changes" "$LOUT" &&
+    grep -q "was changed just now: it is read again" "$LOUT" &&
     ! grep -q "no path differs" "$LOUT" || return 1
-  [ "$(rules_in "$DC1")" = "$own" ] || return 1
+  own_text
+  [ "$(head -2 "$OWN")" = "$(printf '# mine\n# meanwhile')" ] && [ "$(own_count)" = 1 ] &&
+    grep -q -- "$OMDENY" "$OWN" && [ "$(mode_of "$OWN")" = 600 ] || return 1
+  [ "$(rules_in "$DC1")" = $((own + 1)) ] || return 1
   # The command that it names prints the rules.
   kept=$(sed -n 's/.* ctl policy show --file //p' "$LOUT")
   shown=$(rules_in "$kept")
   [ "$shown" = $((own + 2)) ] || { echo "  $kept: ${shown:-no} rules"; return 1; }
+  # The next start finds the rule in the file and adds nothing.
+  before=$(cksum <"$OWN")
+  run_ready again24 "$D1" && ! grep -q "set again\|by hand" "$LOUT" &&
+    [ "$(cksum <"$OWN")" = "$before" ] && [ "$(rules_in "$DC1")" = $((own + 1)) ] || return 1
+  own_lines
+  launch gone24b "$D1" upgrade
+  await_exit 120
+  [ "$LCODE" = 0 ] && [ "$(rules_in "$DC1")" = "$own" ] || return 1
   # A rule of lcn-node's own that was taken away comes back. (One that was changed
   # is the same to the launcher: the rule that it set is not there.)
   lj "$D1" policy remove-rule --file "$DC1" --index 0 >/dev/null || return 1
@@ -1081,14 +1149,15 @@ c24() {
   cat "$LOUT"
   [ "$LCODE" = 0 ] && grep -q "1 policy rule of lcn-node's, changed or taken away by hand, comes back (1 allow)" "$LOUT" &&
     ! grep -q "of your own" "$LOUT" && [ "$(rules_in "$DC1")" = "$own" ] || return 1
-  # Without the configuration that lcn-node set last it does not say whose they are.
+  # Without the configuration that lcn-node set last it does not say whose they are,
+  # and still drops no deny rule.
   own_rules "--file=$DC1" 2>"$LC/ctl24.err" && rm "$D1/config/daemon-config.cbor" || return 1
-  [ "$(grep -c "holds until this node's next start or upgrade" "$LC/ctl24.err")" = 2 ] || return 1
+  [ "$(grep -c "holds until this node's next start or upgrade" "$LC/ctl24.err")" = 1 ] || return 1
   launch unknown24 "$D1" upgrade
   await_exit 120
   cat "$LOUT"
-  [ "$LCODE" = 0 ] && grep -q "2 policy rules that this build does not set go with it (1 allow, 1 deny)" "$LOUT" &&
-    grep -q "Whether it was changed by hand is not known" "$LOUT" &&
+  [ "$LCODE" = 0 ] && grep -q "1 policy rule that this build does not set goes with it (1 allow)" "$LOUT" &&
+    grep -q "Whether it was changed by hand is not known" "$LOUT" && [ "$(own_count)" = 1 ] &&
     ! grep -q "configuration was changed by hand\|of your own" "$LOUT" || return 1
   cmp "$D1/config/daemon-config.cbor" "$DC1" || return 1
   # The same after such an end, by the build that had set it: put right at the start.
@@ -1099,9 +1168,166 @@ c24() {
   ! grep -q "by hand" "$LOUT" && cmp "$D1/config/daemon-config.cbor" "$DC1"
 }
 if c24; then
-  pass 24 "own rules named at a start and an upgrade, the kept copy shows them; lcn-node's own is named when it comes back"
+  pass 24 "a deny rule stays and stands in the file once, an allow is named; the kept copy shows them; lcn-node's own is named when it comes back"
 else
   fail 24 "$(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 26. The operator's own file ----------------------------------------------
+step "check 26: rules and settings from config/own-changes, and a deny rule for every version of a contract"
+c26() {
+  # A rule on a contract leaves its interfaces open, and that is said as long as no
+  # other line has them.
+  own_lines "$DENY --contract storage_module"
+  "$LN" --data-dir "$D1" changes >"$LC/changes26" 2>&1 &&
+    grep "does not hold for the interfaces .*lcn.storage_fetch.*lcn.metrics_source" "$LC/changes26" ||
+    { cat "$LC/changes26"; return 1; }
+  own_lines "$DENY --contract storage_module" "$DENY --contract lcn.storage_fetch" "$DENY --contract lcn.metrics_source"
+  "$LN" --data-dir "$D1" changes >"$LC/changes26" 2>&1 && ! grep "does not hold" "$LC/changes26" ||
+    { cat "$LC/changes26"; return 1; }
+  own_lines "$UPLOAD" "$INFO" \
+    "policy add-rule --subject-instance logosctl --scope runtime-control --method set_remote_listener" \
+    "daemon config module-config blockchain --set log.level=warn"
+  newout changes26
+  "$LN" --data-dir "$D1" changes >"$LOUT" 2>&1 || { cat "$LOUT"; return 1; }
+  cat "$LOUT"
+  grep -q "blockchain_module: v3, v2 and v1" "$LOUT" && grep -q "gives control of the Runtime" "$LOUT" &&
+    ! grep -q "warn" "$LOUT" || return 1
+  launch own26 "$D1"
+  ready || return 1
+  grep "own-changes\|  line\|control" "$LOUT"
+  grep -q "4 lines of your own (3 rules, 1 setting)" "$LOUT" &&
+    grep -q "gives control of the Runtime: line 4: .*set_remote_listener" "$LOUT" || return 1
+  all_ready "$D1" && upload_refused && info_refused "v3 v2 v1" || return 1
+  level_warns blockchain || return 1
+  # A line is tried on the node first: the same names, and each version that has the
+  # method (`balance` is not in v1).
+  # shellcheck disable=SC2086
+  "$LN" --data-dir "$D1" ctl $BALANCE --provider blockchain 2>&1 | sed 's/^/  | /'
+  balance_refused "v3 v2" || return 1
+  # `changes` says what the next start would add, and adds nothing itself.
+  "$LN" --data-dir "$D1" changes >"$LC/changes26" 2>&1 || { cat "$LC/changes26"; return 1; }
+  sed -n '/set with logosctl/,$p' "$LC/changes26"
+  grep -q "policy add-rule .*--contract blockchain_module --method balance" "$LC/changes26" &&
+    [ "$(own_count)" = 4 ] || return 1
+  stop_run && [ "$LCODE" = 0 ] || return 1
+  sed -i.bak '/upload_init/d' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  launch own26b "$D1"
+  ready || return 1
+  own_text
+  # One line for both versions; what was taken out no longer holds.
+  [ "$(own_count)" = 4 ] && [ "$(grep -c -- "--contract blockchain_module --method balance" "$OWN")" = 1 ] &&
+    grep -A1 "taken out of config/own-changes" "$LOUT" | grep -q upload_init || return 1
+  balance_refused "v3 v2" && info_refused "v3 v2 v1" && [ "$(upload_code)" != NOT_AUTHORISED ] &&
+    stop_run && [ "$LCODE" = 0 ]
+}
+if c26; then
+  pass 26 "in force after a start, under v3, v2 and v1; one tried with ctl lasts; one taken out is gone"
+else
+  fail 26 "$(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 27. Lines that name what is not there ------------------------------------
+step "check 27: faulty lines are all named and stop the start before anything is set"
+c27() {
+  local before pid f
+  before=$(cksum <"$DC1")
+  pid=$(logosd_pid "$D1")
+  own_lines "$INFO" \
+    "$DENY --contract storage_module --method upload_fil" \
+    "$DENY --contract storage_module --provider storage_g9" \
+    "$DENY --contract storage_modul" \
+    "$DENY --contract blockchain_module:v7" \
+    "$DENY --contract rln_module --provider storage" \
+    "daemon config module-config blockchain --set log.levle=warn" \
+    "daemon config module-config blockchain --set log.level=loud"
+  launch faulty27 "$D1"
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && [ "$(grep -c "^config/own-changes, line\|^lcn-node: config/own-changes, line" "$LOUT")" = 7 ] || return 1
+  for f in 3 4 5 6 7 8 9; do grep -q "own-changes, line $f: " "$LOUT" || { echo "  line $f is not named"; return 1; }; done
+  grep -q "nothing was changed" "$LOUT" && ! grep -q "logosd started\|loud" "$LOUT" &&
+    [ "$(cksum <"$DC1")" = "$before" ] && [ "$(logosd_pid "$D1")" = "$pid" ] || return 1
+  "$LN" --data-dir "$D1" changes >"$LC/changes27" 2>&1 && { echo "  changes ended with 0"; return 1; }
+  [ "$(grep -c "own-changes, line" "$LC/changes27")" = 7 ] || { cat "$LC/changes27"; return 1; }
+  # Who else can write the file decides who may do what.
+  chmod 644 "$OWN"
+  launch rights27 "$D1"
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && grep -q "chmod 600" "$LOUT" || return 1
+  chmod 600 "$OWN"
+  sed -i.bak '3,9s/^/# /' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  "$LN" --data-dir "$D1" changes || return 1
+  run_ready corrected27 "$D1"
+}
+if c27; then
+  pass 27 "7 lines named at once, nothing set, no logosd; with # before them the node starts; 0644 is refused"
+else
+  fail 27 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 28. An upgrade with a node that still runs --------------------------------
+step "check 28: upgrade checks the file, and the deny rules of the node, before it stops the node"
+c28() {
+  local lpid
+  own_lines "$DENY --contract storage_module --method upload_fil"
+  sed -i.bak 's/^policy/# &/' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  launch runs28 "$D1"
+  ready || return 1
+  lpid=$(logosd_pid "$D1")
+  orphan
+  sed -i.bak 's/^# policy/policy/' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  launch faulty28 "$D1" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && grep -q "own-changes, line 2: " "$LOUT" && grep -q "The node still runs" "$LOUT" &&
+    alive "$lpid" && all_ready "$D1" || return 1
+  # A deny rule that no line can say, since it names an instance that is not there.
+  own_lines
+  lj "$D1" policy add-rule --kind deny --subject-instance nobody --contract runtime-control --action call >/dev/null 2>&1 || return 1
+  launch unsaid28 "$D1" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && grep -q "cannot be written into config/own-changes" "$LOUT" && alive "$lpid" || return 1
+  # The command that the message has takes the rule away.
+  sed -n 's/^  lcn-node \(--data-dir .* ctl policy remove-rule .*\)$/\1/p' "$LOUT" | head -1 >"$LC/remove28"
+  # shellcheck disable=SC2046
+  "$LN" $(cat "$LC/remove28") || return 1
+  launch goes28 "$D1" upgrade
+  await_exit 180
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && ! alive "$lpid" && no_hosts && grep -q "all 7 modules match this build" "$LOUT"
+}
+if c28; then
+  pass 28 "refused twice with the node running on under the same pid; corrected, it goes on"
+else
+  fail 28 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
+fi
+leftover
+
+# --- 29. A deny rule that hides the node from lcn-node -------------------------
+step "check 29: a line that keeps lcn-node from seeing that the node is ready"
+c29() {
+  local t29=$SECONDS
+  own_lines "$DENY --contract delivery_module --method node_state"
+  launch hidden29 "$D1"
+  await_exit 200
+  t29=$((SECONDS - t29))
+  cat "$LOUT"
+  echo "  the run took $t29 s"
+  [ "$LCODE" = 1 ] && grep -q "node_state of delivery_module to lcn_call" "$LOUT" &&
+    [ "$(grep -c "line 2: .*--method node_state" "$LOUT")" = 2 ] && [ "$t29" -lt 150 ] && no_hosts || return 1
+  own_lines
+  run_ready seen29 "$D1"
+}
+if c29; then
+  pass 29 "it stops soon and names the line; without the line the node is ready"
+else
+  fail 29 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi
 leftover
 
@@ -1135,8 +1361,15 @@ c19() {
   grep -q "swarm port $port on 127.0.0.1 is taken" "$LOUT" || return 1
   held_after=$(cksum <"$D1/config/daemon-config.cbor")
   [ "$held_before" = "$held_after" ] || return 1
+  # The operator's own: two deny rules and a setting in the file, and on the node one more, for
+  # each version that has `balance`, beside the two of `own_rules`.
   own=$(rules_in "$DC1") && [ "$own" -gt 0 ] || return 1
-  own_rules --file "$DC1" || return 1
+  own_lines "$UPLOAD" "$INFO --provider blockchain" \
+    "daemon config module-config blockchain --set log.level=warn" || return 1
+  own_rules --file "$DC1" 2>/dev/null || return 1
+  # shellcheck disable=SC2086
+  lj "$D1" $BALANCE --provider blockchain --file "$DC1" >/dev/null 2>&1 || return 1
+  [ "$(rules_in "$DC1")" = $((own + 4)) ] || return 1
   launch_inner upgrade19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
   # And the same rules again, to the logosd that runs for the upgrade.
   t19=$SECONDS
@@ -1151,12 +1384,16 @@ c19() {
   await_exit 400 || return 1
   cat "$LOUT"
   [ "$LCODE" = 0 ] && [ "$added" = yes ] || return 1
-  # Both are named, each at its set. (Check 20: what an upgrade itself sets is not
-  # a change by hand.)
+  # The allow is named, at each of the two sets. (Check 20: what an upgrade itself
+  # sets is not a change by hand.) The deny rules are in the file now, that for
+  # `balance` as one line for all versions; the rules: three and one from the lines
+  # that were there, one for openmetrics and two for `balance`.
   [ "$(grep -c "changed by hand" "$LOUT")" = 2 ] && [ "$(grep -cF "$GONE" "$LOUT")" = 2 ] &&
     grep -q "the configuration, after the upgrade:" "$LOUT" || return 1
   kept=$(sed -n 's/.* ctl policy show --file //p' "$LOUT" | tail -1)
-  [ "$(rules_in "$kept")" = $((own + 2)) ] && [ "$(rules_in "$DC1")" = "$own" ] || return 1
+  [ "$(rules_in "$kept")" = $((own + 8)) ] && [ "$(rules_in "$DC1")" = $((own + 7)) ] || return 1
+  [ "$(own_count)" = 5 ] && [ "$(grep -c -- "--contract blockchain_module --method balance" "$OWN")" = 1 ] &&
+    grep -q "does not go with the state" "$LOUT" || { own_text; return 1; }
   grep -q "blockchain_module: blockchain -> blockchain_g2 (state_transfers mode=move)" "$LOUT" || return 1
   [ "$(cat "$D1/session/state/modules/blockchain_g2/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g2" ] || return 1
@@ -1166,10 +1403,12 @@ c19() {
   ready 400 || return 1
   devnet_keys "$D1" || return 1
   spend_kept || { echo "  the spend's record is lost"; return 1; }
+  # The lines name `blockchain`, and hold on blockchain_g2.
+  info_refused "v3 v2 v1" && balance_refused "v3 v2" && upload_refused && level_warns blockchain_g2 || return 1
   stop_run && [ "$LCODE" = 0 ] && no_hosts
 }
 if c19; then
-  pass 19 "upgrade moved blockchain -> blockchain_g2 with its keystore, spend record & canary, next run ready"
+  pass 19 "upgrade moved blockchain -> blockchain_g2 with its keystore, spend record & canary, next run ready, own deny rules in force"
 else
   fail 19 "$(tail -5 "$LOUT")"
 fi
@@ -1188,7 +1427,7 @@ c20() {
   cat "$LOUT"
   [ "$LCODE" = 1 ] || return 1
   grep -q "blockchain_g2 -> blockchain_g3 (state_transfers mode=move)" "$LOUT" || return 1
-  ! grep -q "by hand\|policy rule" "$LOUT" || return 1
+  ! grep -q "by hand\|policy rule \|policy rules " "$LOUT" || return 1
   [ -f "$D1/session/state/modules/blockchain_g3/upgrade_canary.txt" ] || return 1
   # The build that made the directory is told to continue, not to start over.
   launch_inner oldbuild20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
@@ -1202,12 +1441,12 @@ c20() {
   [ "$LCODE" = 0 ] || return 1
   grep -q "blockchain_g3 -> blockchain_g4 (state_transfers mode=move)" "$LOUT" || return 1
   # The session holds what the first upgrade set, and lcn-node.json another hash.
-  ! grep -q "by hand\|policy rule" "$LOUT" || return 1
+  ! grep -q "by hand\|policy rule \|policy rules " "$LOUT" || return 1
   [ "$(cat "$D1/session/state/modules/blockchain_g4/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] || return 1
   launch_inner afterupg20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
   ready 400 || return 1
-  devnet_keys "$D1" || return 1
+  devnet_keys "$D1" && info_refused "v3 v2 v1" && [ "$(own_count)" = 5 ] || return 1
   stop_run && [ "$LCODE" = 0 ] && no_hosts
 }
 if c20; then
@@ -1292,6 +1531,7 @@ c17() {
   echo mine >"$D9/mine.txt"
   echo reset | "$LN" --data-dir "$D9" reset >"$out" 2>&1 || { cat "$out"; return 1; }
   cat "$out"
+  grep -q "config/own-changes, your own rules and settings" "$out" || return 1
   [ "$(ls -A "$D9")" = mine.txt ] || { ls -A "$D9"; return 1; }
   "$LN" --data-dir "$D1" reset --yes >"$out" 2>&1 || { cat "$out"; return 1; }
   cat "$out"
@@ -1307,11 +1547,11 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 25); do
+for i in $(seq 1 29); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/25 passed (total $((SECONDS - T0))s)"
-[ $n = 25 ] || die "$((25 - n)) check(s) did not pass"
+echo "$n/29 passed (total $((SECONDS - T0))s)"
+[ $n = 29 ] || die "$((29 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"
