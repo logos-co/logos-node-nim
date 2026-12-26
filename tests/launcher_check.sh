@@ -1049,9 +1049,14 @@ GONE="2 policy rules of your own go with it (1 allow, 1 deny)"
 c24() {
   local own kept shown
   own=$(rules_in "$DC1") && [ "$own" -gt 0 ] || return 1
-  # Added to the running node: logosd writes them into the same file.
+  # Added to the running node: logosd writes them into the same file. ctl says on
+  # stderr how long they hold, for this node's own configuration only.
   launch rules24 "$D1"
-  ready && own_rules && stop_run && [ "$LCODE" = 0 ] || return 1
+  ready && own_rules 2>"$LC/ctl24.err" && stop_run && [ "$LCODE" = 0 ] || return 1
+  [ "$(grep -c "holds until this node's next start or upgrade" "$LC/ctl24.err")" = 2 ] || return 1
+  cp "$DC1" "$LC/other24.cbor"
+  own_rules --file "$LC/other24.cbor" 2>"$LC/ctl24.err" || return 1
+  ! grep -q "holds until" "$LC/ctl24.err" || return 1
   [ "$(rules_in "$DC1")" = $((own + 2)) ] || return 1
   launch start24 "$D1"
   ready && all_ready "$D1" && stop_run && [ "$LCODE" = 0 ] || return 1

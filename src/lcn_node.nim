@@ -2203,6 +2203,32 @@ proc cmdStop(o: Opts) =
   let clean = n.stopNode(lg, 0)
   quit(if lg.ended and clean: 0 else: 1)
 
+proc sayHowLong(n: Node, args: seq[string]) =
+  ## Before `logosctl` changes this node's policy: how long that holds. On stderr:
+  ## the answer on stdout is `logosctl`'s alone.
+  var changes = false
+  for i in 1 ..< args.len:
+    if args[i - 1] == "policy" and args[i] in ["add-rule", "remove-rule", "replace"]:
+      changes = true
+  let at = args.find("--file")
+  if at >= 0 and at + 1 < args.len:
+    # Another file, such as a copy in logs/, is not what the node runs on.
+    let own = n.session / "daemon-config.cbor"
+    try:
+      changes = changes and sameFile(args[at + 1], own)
+    except CatchableError:
+      changes = false
+  if not changes:
+    return
+  try:
+    stderr.writeLine(
+      "lcn-node: a change to the policy holds until this node's next start or upgrade: " &
+        "lcn-node sets its own policy then, and keeps the replaced one in logs/"
+    )
+    stderr.flushFile()
+  except IOError:
+    discard
+
 proc cmdCtl(o: Opts) =
   let n = resolveNode(o, needBuild = false)
   if not fileExists(n.dir / JsonMarker):
@@ -2211,6 +2237,7 @@ proc cmdCtl(o: Opts) =
         " makes one)"
     )
   let logosctl = envPath("LCN_NODE_LOGOSCTL")
+  n.sayHowLong(o.rest)
   let argv = @[logosctl, "--session-dir", n.session] & o.rest
   let cargv = allocCStringArray(argv)
   discard execv(cstring(logosctl), cargv)
