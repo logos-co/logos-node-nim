@@ -1248,7 +1248,18 @@ leftover
 # --- 27. Lines that name what is not there ------------------------------------
 step "check 27: faulty lines are all named and stop the start before anything is set"
 c27() {
-  local before pid f
+  local before pid f with
+  # What each logosctl gets as arguments, and the rights of the file they name.
+  cat >"$LC/logosctl-writes" <<END
+#!$(command -v bash)
+printf '%s\n' "\$*" >>"$LC/args27"
+for a in "\$@"; do
+  case \$a in @* | --file=*) ls -l "\${a#*[@=]}" >>"$LC/rights27" ;; esac
+done
+exec "$P_LOGOSCTL" "\$@"
+END
+  chmod +x "$LC/logosctl-writes"
+  with="LCN_NODE_LOGOSCTL=$LC/logosctl-writes"
   before=$(cksum <"$DC1")
   pid=$(logosd_pid "$D1")
   own_lines "$INFO" \
@@ -1257,21 +1268,32 @@ c27() {
     "$DENY --contract storage_modul" \
     "$DENY --contract blockchain_module:v7" \
     "$DENY --contract rln_module --provider storage" \
-    "daemon config module-config blockchain --set log.levle=warn" \
+    "daemon config module-config blockchain --set log.levle=loud" \
     "daemon config module-config blockchain --set log.level=loud" \
     "daemon config module-config blockchain --patch-json {\"log\": {\"level\": \"loud\"}}" \
+    "daemon config module-config blockchain --patch-json {\"log\":{\"level\":[\"loud\"]}}" \
     "daemon config module-config blockchain --set log.level=77777777777777777777777" \
     "daemon config module-config blockchain --set {\"log\":{\"level\":\"loud==\"}}" \
     "$DENY --contract storage_module daemon config module-config blockchain --set log.level=loud"
-  launch faulty27 "$D1"
+  launch_inner faulty27 "$D1" "$with"
   await_exit 120
   cat "$LOUT"
-  [ "$LCODE" = 1 ] && [ "$(grep -c "^config/own-changes, line\|^lcn-node: config/own-changes, line" "$LOUT")" = 11 ] || return 1
-  for f in 3 4 5 6 7 8 9 10 11 12 13; do grep -q "own-changes, line $f: " "$LOUT" || { echo "  line $f is not named"; return 1; }; done
+  [ "$LCODE" = 1 ] && [ "$(grep -c "^config/own-changes, line\|^lcn-node: config/own-changes, line" "$LOUT")" = 12 ] || return 1
+  for f in 3 4 5 6 7 8 9 10 11 12 13 14; do grep -q "own-changes, line $f: " "$LOUT" || { echo "  line $f is not named"; return 1; }; done
   grep -q "nothing was changed" "$LOUT" && ! grep -q "logosd started\|loud\|77777" "$LOUT" &&
     [ "$(cksum <"$DC1")" = "$before" ] && [ "$(logosd_pid "$D1")" = "$pid" ] || return 1
-  "$LN" --data-dir "$D1" changes >"$LC/changes27" 2>&1 && { echo "  changes ended with 0"; return 1; }
-  [ "$(grep -c "own-changes, line" "$LC/changes27")" = 11 ] && ! grep -q "loud\|77777" "$LC/changes27" || { cat "$LC/changes27"; return 1; }
+  launch_inner changes27 "$D1" "$with" changes
+  await_exit 120
+  [ "$LCODE" != 0 ] && [ "$LCODE" != running ] || { echo "  changes ended with $LCODE"; return 1; }
+  [ "$(grep -c "own-changes, line" "$LOUT")" = 12 ] && ! grep -q "loud\|77777" "$LOUT" || { cat "$LOUT"; return 1; }
+  ! grep "loud\|77777\|module-config" "$LC/args27" && grep -q "policy add-rule" "$LC/args27" &&
+    ! ls "$D1/config" | grep "^work" || return 1
+  # The same for a line that is right: logosctl gets the whole as a file.
+  own_lines "$INFO" "daemon config module-config blockchain --set log.level=warn"
+  launch_inner right27 "$D1" "$with" changes
+  await_exit 120
+  [ "$LCODE" = 0 ] && ! grep "warn" "$LC/args27" "$LOUT" && grep -q "daemon config check @" "$LC/args27" &&
+    ! grep -v "^-rw-------" "$LC/rights27" && ! ls "$D1/config" | grep "^work" || { cat "$LOUT"; return 1; }
   # Who else can write the file decides who may do what.
   chmod 644 "$OWN"
   launch rights27 "$D1"
@@ -1279,12 +1301,12 @@ c27() {
   cat "$LOUT"
   [ "$LCODE" = 1 ] && grep -q "chmod 600" "$LOUT" || return 1
   chmod 600 "$OWN"
-  sed -i.bak '3,13s/^/# /' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  sed -i.bak '3s/^/# /' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
   "$LN" --data-dir "$D1" changes || return 1
   run_ready corrected27 "$D1"
 }
 if c27; then
-  pass 27 "11 lines named at once and no value, nothing set, no logosd; with # before them the node starts; 0644 is refused"
+  pass 27 "12 lines named at once, nothing set, no logosd; no value is shown or an argument; with # before a line the node starts; 0644 is refused"
 else
   fail 27 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi

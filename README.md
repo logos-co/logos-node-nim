@@ -69,7 +69,7 @@ daemon config module-config blockchain --set log.level=warn
 - **A line that names what this build does not have stops the start** before anything is set, and so does a value that the module's schema refuses. All such lines are named at once. Put `#` before a line to start without it. `upgrade` checks the file before it stops the node.
 - **`lcn-node changes` checks the file without a start,** also while the node runs, and says what each line gives. Its exit status is 1 when a line is at fault.
 - **Try a line on the running node first:** `lcn-node ctl policy add-rule …` reads the names in the same way.
-- **A setting's value can be secret.** `lcn-node` shows keys only, also for a line that is at fault. But `logosctl` gets the value as an argument at each start, `upgrade` and `changes`, and for that moment another user of the machine can read it.
+- **A setting's value can be secret.** `lcn-node` shows keys only, also for a line that is at fault, and gives the value to no other program as an argument. What you type after `lcn-node ctl` is an argument: while the command runs another user of the machine can read it, and it is in your shell's history.
 - **The file has to be yours alone** (mode 0600): whoever can write it decides who may do what on the node. A line can also give what no command gives a running node, such as control for `logosctl`. Each start names the lines that do.
 
 What you change in another way:

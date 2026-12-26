@@ -26,9 +26,10 @@ import
   ]
 import results
 import logos_sdk_common/cbor
+import logos_sdk_common/contracts/rc_types
 import logos_core/durable
 import logos_daemon/daemon_config_types
-from logos_daemon/ctlhelpers import canonicalPolicyCbor
+from logos_daemon/ctlhelpers import canonicalPolicyCbor, encodeInlineModuleConfig
 from logos_daemon/config import nil
 from logos_daemon/ctloptions import GlobalOptions, Line, parseLine
 from logos_daemon/interfacenotes import interfaceNotes
@@ -551,8 +552,10 @@ proc ctl(
     abortAt = 0,
     mode = "--json",
     limitMs = 0,
+    session = "",
 ): Outcome =
-  var argv = @[n.build.logosctl, "--session-dir", n.session]
+  var argv =
+    @[n.build.logosctl, "--session-dir", (if session.len > 0: session else: n.session)]
   if mode.len > 0:
     argv.add(mode)
   argv.add(["--timeout", $timeoutMs])
@@ -1162,10 +1165,61 @@ proc scratch(n: Node, name: string, bytes: openArray[byte]): string =
   except CatchableError as e:
     die("cannot write " & result & ": " & e.msg)
 
+proc withSetting(
+    bytes: openArray[byte], command: seq[string]
+): Result[seq[byte], string] =
+  ## `daemon config module-config INSTANCE …` on a configuration, by the function that
+  ## `logosctl` calls for it. A value can be secret, and each user of the machine can
+  ## read the arguments of a program that runs.
+  let line = ?parseLine(command)
+  let instance = line.words[3]
+  var dc = ?decode(LcnDaemonConfig, bytes)
+  var modules = dc.modules.get(@[])
+  let i = modules.findIt(it.instance == instance)
+  if i < 0:
+    return err("no operator instance " & instance)
+  if modules[i].configuration.isNone:
+    return err(instance & " declares no configuration")
+  let its = ?LogosNSModuleConfigurationConfigurationDeclaration.decode(
+    modules[i].configuration.get
+  )
+  let patch = line.opts.getOrDefault("patch-json")
+  modules[i].provisioned_configuration = Opt.some(
+    ?encodeInlineModuleConfig(
+      its.schema.document,
+      its.schema.root,
+      modules[i].provisioned_configuration,
+      Opt.none(string),
+      if patch.len > 0:
+        Opt.some(patch[^1])
+      else:
+        Opt.none(string),
+      line.opts.getOrDefault("set"),
+    )
+  )
+  dc.modules = Opt.some(modules)
+  dc.encode
+
 proc runLines(n: Node, base: openArray[byte], meanings: openArray[Meaning]): Applied =
   ## Runs each command of `meanings` on a copy of `base`. `logosctl` checks each
-  ## result as a whole configuration.
+  ## result as a whole configuration. A rule it sets too; a setting is set here, and
+  ## no program gets its value as an argument.
   let path = n.scratch("configuration.cbor", base)
+  proc settingOn(command: seq[string]): Outcome =
+    let before = readBytes(path)
+    let its = withSetting(before, command).valueOr:
+      return Outcome(code: 1, errors: error)
+    discard n.scratch("configuration.cbor", its)
+    # Without a session, as `--file` checks what it writes.
+    result = n.ctl(
+      ["daemon", "config", "check", "@" & path],
+      60_000,
+      abortAt = 1,
+      session = n.workDir / "none",
+    )
+    if result.code != 0:
+      discard n.scratch("configuration.cbor", before)
+
   proc rulesNow(): seq[LcnApRule] =
     let dc = decode(LcnDaemonConfig, readBytes(path))
     if dc.isOk:
@@ -1180,7 +1234,11 @@ proc runLines(n: Node, base: openArray[byte], meanings: openArray[Meaning]): App
       else:
         @[]
     for command in m.commands:
-      let o = n.ctl(command & @["--file=" & path], 60_000, abortAt = 1)
+      let o =
+        if m.kind.len > 0:
+          n.ctl(command & @["--file=" & path], 60_000, abortAt = 1)
+        else:
+          settingOn(command)
       if o.aborted:
         result.aborted = true
         n.clearWork()
