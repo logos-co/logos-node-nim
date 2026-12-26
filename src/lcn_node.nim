@@ -17,10 +17,11 @@
 ## `openmetrics` stop/start configured in `daemon-config.cbor`), so `daemon stop --wait`
 ## and `SIGTERM` prepare all three cleanly without manual CLI stop calls.
 
-import std/[json, monotimes, nativesockets, net, os, posix, strutils, times]
+import std/[json, monotimes, nativesockets, net, os, posix, strutils, tables, times]
 import results
 import logos_core/durable
 import logos_daemon/daemon_config_types
+from logos_daemon/ctloptions import parseLine
 import ./nodelib
 
 const
@@ -2206,20 +2207,19 @@ proc cmdStop(o: Opts) =
 proc sayHowLong(n: Node, args: seq[string]) =
   ## Before `logosctl` changes this node's policy: how long that holds. On stderr:
   ## the answer on stdout is `logosctl`'s alone.
-  var changes = false
-  for i in 1 ..< args.len:
-    if args[i - 1] == "policy" and args[i] in ["add-rule", "remove-rule", "replace"]:
-      changes = true
-  let at = args.find("--file")
-  if at >= 0 and at + 1 < args.len:
-    # Another file, such as a copy in logs/, is not what the node runs on.
-    let own = n.session / "daemon-config.cbor"
-    try:
-      changes = changes and sameFile(args[at + 1], own)
-    except CatchableError:
-      changes = false
-  if not changes:
+  # Read as `logosctl` reads it (`--file FILE`, `--file=FILE`); what it refuses
+  # changes nothing.
+  let line = parseLine(args).valueOr:
     return
+  if line.path notin ["policy add-rule", "policy remove-rule", "policy replace"]:
+    return
+  for file in line.opts.getOrDefault("file"):
+    # Another file, such as a copy in logs/, is not what the node runs on.
+    try:
+      if not sameFile(file, n.session / "daemon-config.cbor"):
+        return
+    except CatchableError:
+      return
   try:
     stderr.writeLine(
       "lcn-node: a change to the policy holds until this node's next start or upgrade: " &

@@ -1056,6 +1056,8 @@ c24() {
   [ "$(grep -c "holds until this node's next start or upgrade" "$LC/ctl24.err")" = 2 ] || return 1
   cp "$DC1" "$LC/other24.cbor"
   own_rules --file "$LC/other24.cbor" 2>"$LC/ctl24.err" || return 1
+  cp "$DC1" "$LC/other24.cbor"
+  own_rules "--file=$LC/other24.cbor" 2>>"$LC/ctl24.err" || return 1
   ! grep -q "holds until" "$LC/ctl24.err" || return 1
   [ "$(rules_in "$DC1")" = $((own + 2)) ] || return 1
   launch start24 "$D1"
@@ -1077,7 +1079,8 @@ c24() {
   [ "$LCODE" = 0 ] && grep -q "1 policy rule of lcn-node's, taken away by hand, comes back (1 allow)" "$LOUT" &&
     ! grep -q "of your own" "$LOUT" && [ "$(rules_in "$DC1")" = "$own" ] || return 1
   # Without the configuration that lcn-node set last it does not say whose they are.
-  own_rules --file "$DC1" && rm "$D1/config/daemon-config.cbor" || return 1
+  own_rules "--file=$DC1" 2>"$LC/ctl24.err" && rm "$D1/config/daemon-config.cbor" || return 1
+  [ "$(grep -c "holds until this node's next start or upgrade" "$LC/ctl24.err")" = 2 ] || return 1
   launch unknown24 "$D1" upgrade
   await_exit 120
   cat "$LOUT"
