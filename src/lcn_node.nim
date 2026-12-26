@@ -2067,15 +2067,23 @@ proc cmdUpgrade(o: Opts) =
 
   if transfers.len == 0:
     say("lcn-node upgrade: all 7 modules match this build; no state_transfers needed")
-    if toStr(candCfg.bytes) != held:
+    let differs = toStr(candCfg.bytes) != held
+    var setBytes = held
+    if differs:
       let hand = n.handChanges(held, candCfg.bytes)
       let keptName = n.keepReplaced(held, "pre-upgrade")
       if hand.any:
         n.sayReplaced(hand, keptName)
       else:
         say("  the configuration before this upgrade is kept in logs/" & keptName)
-      let setBytes = n.setConfig(candCfg.bytes)
+      setBytes = n.setConfig(candCfg.bytes)
       n.writeDiag()
+    # An upgrade that ended after its last set and before it wrote the marker: the
+    # session holds this build's configuration, and the marker names the build and
+    # the instances from before. This build then refuses the directory.
+    let stale =
+      m["fingerprint"] != fingerprint(candCfg) or saved.instances != candCfg.instances
+    if differs or stale:
       writeAtomically(
         n.dir / JsonMarker,
         pretty(
@@ -2087,7 +2095,13 @@ proc cmdUpgrade(o: Opts) =
           )
         ) & "\n",
       )
+    if differs:
       say("lcn-node upgrade: updated non-retained configuration/paths in place")
+    elif stale:
+      say(
+        "lcn-node upgrade: " & JsonMarker & " still named the build from before (an upgrade " &
+          "ended before it wrote it); it names this build now"
+      )
     quit(0)
 
   say("lcn-node upgrade: migrating " & $transfers.len & " module(s) with state_transfers:")

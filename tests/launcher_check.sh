@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ported 24-case launcher lifecycle check suite for lcn-node L3
+# Ported 25-case launcher lifecycle check suite for lcn-node L3
 # (7 modules: storage, lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics;
 # W3-S orchestrated stop + state-preserving `lcn-node upgrade`).
 #
@@ -1217,6 +1217,54 @@ else
 fi
 leftover
 
+# --- 25. An upgrade that ends just before it writes lcn-node.json --------------
+step "check 25: an upgrade ended between its last set and lcn-node.json"
+c25() {
+  local bc=LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-third
+  cp -R "$LC/bc-changed" "$LC/bc-third"
+  chmod -R u+w "$LC/bc-third"
+  echo '; a third one' >>"$LC/bc-third/share/logos-blockchain-module/blockchain_config.cddl"
+  # logosctl, which ends the launcher after the upgrade's second and last set.
+  cat >"$LC/logosctl-ends" <<END
+#!$(command -v bash)
+"$P_LOGOSCTL" "\$@" || exit
+case " \$* " in *" daemon config set "*)
+  echo set >>"$LC/sets25"
+  if [ "\$(grep -c set "$LC/sets25")" = 2 ]; then kill -KILL \$PPID; fi ;;
+esac
+END
+  chmod +x "$LC/logosctl-ends"
+  launch_inner ended25 "$D1" "$bc LCN_NODE_LOGOSCTL=$LC/logosctl-ends" upgrade
+  await_exit 400
+  cat "$LOUT"
+  [ "$LCODE" = 137 ] && grep -q "blockchain_g4 -> blockchain_g5 (state_transfers mode=move)" "$LOUT" &&
+    ! grep -q "upgrade: complete" "$LOUT" && no_hosts || return 1
+  # The state and the configuration are the new build's, lcn-node.json is not.
+  [ -f "$D1/session/state/modules/blockchain_g5/upgrade_canary.txt" ] &&
+    [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] || return 1
+  launch_inner refused25 "$D1" "$bc"
+  await_exit 120
+  [ "$LCODE" = 1 ] && grep -q "this build is not the one that made" "$LOUT" || return 1
+  # What that refusal says to run puts it right.
+  launch_inner again25 "$D1" "$bc" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && grep -q "all 7 modules match this build" "$LOUT" &&
+    grep -q "lcn-node.json still named the build from before" "$LOUT" &&
+    [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g5" ] || return 1
+  launch_inner after25 "$D1" "$bc"
+  ready 400 || return 1
+  ! grep -q "by hand\|set again" "$LOUT" && devnet_keys "$D1" || return 1
+  [ "$(cat "$D1/session/state/modules/blockchain_g5/upgrade_canary.txt")" = "lc-upgrade-canary" ] || return 1
+  stop_run && [ "$LCODE" = 0 ] && no_hosts
+}
+if c25; then
+  pass 25 "the next upgrade wrote lcn-node.json; next run ready with the moved state"
+else
+  fail 25 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
+fi
+leftover
+
 # --- 17. reset ----------------------------------------------------------------
 step "check 17: reset"
 c17() {
@@ -1253,11 +1301,11 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 24); do
+for i in $(seq 1 25); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/24 passed (total $((SECONDS - T0))s)"
-[ $n = 24 ] || die "$((24 - n)) check(s) did not pass"
+echo "$n/25 passed (total $((SECONDS - T0))s)"
+[ $n = 25 ] || die "$((25 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"

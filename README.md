@@ -165,7 +165,7 @@ nix build .#checks.x86_64-linux.e2e-packaged --no-update-lock-file
 # The launcher's policy: who may call the operator-only methods of blockchain and storage
 nix build .#checks.x86_64-linux.policy --no-update-lock-file
 
-# 24-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
+# 25-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file
 
 # Static linking (mobile plan M2.1): the Rust SDK's meter_module and the C++ SDK's template
