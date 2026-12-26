@@ -546,6 +546,23 @@ for (text, its) in {
     "policy add-rule --kind … --subject-instance … --action … --contract … --set …",
     "a line each",
   ),
+  # Words of a rule's line that no option takes.
+  Deny & "--contract storage_module HUSH two":
+    (Deny & "--contract storage_module …", "word 11 belongs to none"),
+  Deny & "--HUSH=one --contract storage_module":
+    (Deny & "… --contract storage_module", "word 9 is no option"),
+  Deny & "-HUSH --contract storage_module":
+    (Deny & "… --contract storage_module", "word 9 belongs to none"),
+  "policy add-rule @HUSH": ("policy add-rule …", "word 3 belongs to none"),
+  "policy add-rule --subject-any=HUSH --contract storage_module":
+    ("policy add-rule --subject-any=… --contract storage_module", "takes no value"),
+  Deny & "--contract --HUSH": (Deny & "--contract …", "--contract has no value"),
+  Deny & "--contract": (Deny & "--contract", "--contract has no value"),
+  Deny & "--contract storage_module --file HUSH":
+    (Deny & "--contract storage_module --file …", "no place in this file"),
+  Deny & "--contract storage_module --file=HUSH":
+    (Deny & "--contract storage_module --file=…", "no place in this file"),
+  "kept-rule HUSH": ("kept-rule …", "nothing else"),
 }:
   let (shown, why) = its
   want(said(text) == shown, "shown as " & said(text) & ", not " & shown)

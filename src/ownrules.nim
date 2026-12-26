@@ -792,6 +792,53 @@ func holdsSetting(words: openArray[string]): bool =
         words[i .. ^1].isSetting:
       return true
 
+type Word = object ## Of a rule's line.
+  shown: string
+  fault: string
+
+const RuleValues = block:
+  ## The options of a rule that have a value. It may be shown.
+  var its: seq[string]
+  for r in @RuleRows & @ScopeRows:
+    its.add(r.one & r.many)
+  its
+
+func takesValue(option: string): bool =
+  option in RuleValues or option in ["session-dir", "timeout"] or
+    Rows.anyIt(option in it.one or option in it.many)
+
+func ruleWords(words: openArray[string]): seq[Word] =
+  ## The words of a rule's line, as `logosctl`'s parser takes them. What it does not
+  ## read is named by its place alone: it can be a piece of something that was pasted.
+  for w in words[0 .. 1]:
+    result.add(Word(shown: w))
+  var i = 2
+  while i < words.len:
+    let (name, start) = optionOf(words[i])
+    let option = name.substr(2)
+    var w = Word(shown: "…")
+    if not name.startsWith("--"):
+      w.fault =
+        "a rule is written as options here, and word " & $(i + 1) & " belongs to none"
+    elif option notin optionNames():
+      w.fault = "word " & $(i + 1) & " is no option that logosctl knows"
+    else:
+      let known = option in RuleValues
+      w.shown =
+        if start == 0 or known:
+          words[i]
+        else:
+          words[i][0 ..< start] & "…"
+      if start == 0 and option.takesValue:
+        if i == words.high or words[i + 1].startsWith("--"):
+          w.fault = name & " has no value"
+        else:
+          inc i
+          result.add(w)
+          w = Word(shown: (if known: words[i] else: "…"))
+    result.add(w)
+    inc i
+
 func isKept(words: openArray[string]): bool =
   words.len > 0 and words[0] == KeptRule
 
@@ -886,18 +933,40 @@ proc meaningOf*(text: string, names: NodeNames): Meaning =
     if fault.isSome:
       result.wrong.add(form(fault.get))
       return
+  else:
+    for w in ruleWords(words):
+      if w.fault.len > 0:
+        result.wrong.add(form(w.fault))
+        return
   let line = parseLine(words).valueOr:
     result.wrong.add(form(error))
     return
   meaningOf(line, names)
 
-func said*(text: string): string =
+proc isRuleAlone*(text: string): bool =
+  ## The line is a rule and nothing else, so all of it may be shown.
+  let words = text.splitWhitespace
+  if words.isKept:
+    return keptRule(words).isOk
+  words.isRule and not words.holdsSetting and ruleWords(words).mapIt(it.shown) == words
+
+proc said*(text: string): string =
   ## A line as it may be shown. A setting's values can be secret, and a line that is
   ## at fault has them anywhere: of all that is not a rule alone only the command, the
-  ## instance, the names of options and the keys of `--set` are shown.
-  let words = text.splitWhitespace
-  if words.isRule and not words.holdsSetting:
+  ## instance, the names of options and the keys of `--set` are shown. A rule at fault
+  ## has all but the words that nothing reads.
+  if text.isRuleAlone:
     return text
+  let words = text.splitWhitespace
+  func joined(shown: seq[string]): string =
+    for w in shown:
+      if w != "…" or not result.endsWith("…"):
+        result.add((if result.len > 0: " " else: "") & w)
+
+  if words.isKept:
+    return KeptRule & " …"
+  if words.isRule and not words.holdsSetting:
+    return joined(ruleWords(words).mapIt(it.shown))
   let command = (if words.isRule: AddRule else: ModuleConfig).splitWhitespace
   func keyAt(word: string, start: int): string =
     ## The key and its `=`, when it is one.
@@ -923,9 +992,8 @@ func said*(text: string): string =
     elif key:
       its = keyAt(w, 0) & "…"
     key = not key and w == "--set"
-    if its != "…" or shown.len == 0 or not shown[^1].endsWith("…"):
-      shown.add(its)
-  shown.join(" ")
+    shown.add(its)
+  joined(shown)
 
 proc hushed*(message, text: string): string =
   ## `logosctl`'s message about a line, without the values of a setting.
