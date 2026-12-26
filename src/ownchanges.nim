@@ -716,13 +716,23 @@ func optionOf(word: string): (string, int) =
     (word[0 ..< stop], stop + 1)
 
 func plain(word: string): bool =
-  ## It can be the name of an instance.
-  word[0] != '-' and word.allCharsInSet(Letters + Digits + {'_', '-', '.'})
+  ## It can be the name of an instance, or a setting's key.
+  word.len > 0 and word[0] != '-' and
+    word.allCharsInSet(Letters + Digits + {'_', '-', '.'})
+
+func holdsSetting(words: openArray[string]): bool =
+  ## A setting stands in the line, as one does behind a rule whose line break is lost.
+  for i in 0 .. words.high:
+    if optionOf(words[i])[0] in ["--set", "--patch-json", "--json"] or
+        words[i .. ^1].isSetting:
+      return true
 
 func wordFault(words: openArray[string]): Opt[string] =
-  ## What is wrong with the words of a line that is no rule. Said here since
-  ## `logosctl`'s parser repeats the word that it does not read, and a word of a
+  ## What is wrong with the words of a line that is not a rule alone. Said here
+  ## since `logosctl`'s parser repeats the word that it does not read, and a word of a
   ## setting can be part of a value, which can be secret.
+  if words.isRule:
+    return Opt.some("a rule and a setting have a line each, and this one has both")
   if not words.isSetting:
     return Opt.some(OnlyThese)
   if words.len < 4 or not words[3].plain:
@@ -753,6 +763,11 @@ func wordFault(words: openArray[string]): Opt[string] =
     let value = words[i].substr(start)
     if name == "--set" and value.find('=') < 1:
       return Opt.some("--set takes KEY=VALUE")
+    if name == "--set" and not value[0 ..< value.find('=')].plain:
+      return Opt.some(
+        "a key after --set is names with dots between them. For JSON there is " &
+          "--patch-json JSON"
+      )
     inc i
 
 proc meaningOf*(text: string, names: NodeNames): Meaning =
@@ -764,7 +779,7 @@ proc meaningOf*(text: string, names: NodeNames): Meaning =
         "quotes are not read here: words are split at blanks. Leave them out"
       )
       return
-  if not words.isRule:
+  if not words.isRule or words.holdsSetting:
     let fault = wordFault(words)
     if fault.isSome:
       result.faults.add(fault.get)
@@ -776,12 +791,19 @@ proc meaningOf*(text: string, names: NodeNames): Meaning =
 
 func said*(text: string): string =
   ## A line as it may be shown. A setting's values can be secret, and a line that is
-  ## at fault has them anywhere: of all that is no rule only the command, the instance,
-  ## the names of options and the keys of `--set` are shown.
+  ## at fault has them anywhere: of all that is not a rule alone only the command, the
+  ## instance, the names of options and the keys of `--set` are shown.
   let words = text.splitWhitespace
-  if words.isRule:
+  if words.isRule and not words.holdsSetting:
     return text
-  let command = ModuleConfig.splitWhitespace
+  let command = (if words.isRule: AddRule else: ModuleConfig).splitWhitespace
+  func keyAt(word: string, start: int): string =
+    ## The key and its `=`, when it is one.
+    let eq = word.find('=', start)
+    if eq > start and word[start ..< eq].plain:
+      word[start .. eq]
+    else:
+      ""
   var shown: seq[string]
   var key = false ## the word before was `--set`
   for i, w in words:
@@ -793,10 +815,11 @@ func said*(text: string): string =
     elif not key and name.startsWith("--") and name.substr(2) in optionNames():
       its = name
       if start > 0:
-        let eq = (if name == "--set": w.find('=', start) else: -1)
-        its = (if eq > start: w[0 .. eq] else: w[0 ..< start]) & "…"
-    elif key and w.find('=') > 0:
-      its = w[0 .. w.find('=')] & "…"
+        its = w[0 ..< start] & "…"
+        if name == "--set":
+          its = w[0 ..< start] & keyAt(w, start) & "…"
+    elif key:
+      its = keyAt(w, 0) & "…"
     key = not key and w == "--set"
     if its != "…" or shown.len == 0 or not shown[^1].endsWith("…"):
       shown.add(its)

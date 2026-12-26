@@ -497,6 +497,31 @@ for (text, its) in {
   "daemon config module-confg blockchain --set a=HUSH":
     ("daemon config … --set a=…", "nothing else"),
   "HUSH two": ("…", "nothing else"),
+  # What is no key before the first `=`.
+  Setting & "--set {\"store\":{\"token\":\"HUSHabc==\"}}":
+    (Setting & "--set …", "names with dots"),
+  Setting & "--set={\"store\":{\"token\":\"HUSHabc==\"}}":
+    (Setting & "--set=…", "names with dots"),
+  Setting & "--set https://HUSH/?token=HUSH": (Setting & "--set …", "names with dots"),
+  Setting & "--set=wallet.phrase=HUSH two":
+    (Setting & "--set=wallet.phrase=…", "belongs to no option"),
+  # A setting behind a rule, without its line break.
+  Deny & "--contract storage_module " & Setting & "--set wallet.phrase=HUSH": (
+    "policy add-rule --kind … --subject-instance … --action … --contract … --set wallet.phrase=…",
+    "a line each",
+  ),
+  Deny & "--contract storage_module " & Setting & "HUSH": (
+    "policy add-rule --kind … --subject-instance … --action … --contract …",
+    "a line each",
+  ),
+  Deny & "--contract storage_module --patch-json={\"a\":\"HUSH\"}": (
+    "policy add-rule --kind … --subject-instance … --action … --contract … --patch-json=…",
+    "a line each",
+  ),
+  Deny & "--contract storage_module --set --HUSH": (
+    "policy add-rule --kind … --subject-instance … --action … --contract … --set …",
+    "a line each",
+  ),
 }:
   let (shown, why) = its
   want(said(text) == shown, "shown as " & said(text) & ", not " & shown)

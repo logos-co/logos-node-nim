@@ -1260,16 +1260,18 @@ c27() {
     "daemon config module-config blockchain --set log.levle=warn" \
     "daemon config module-config blockchain --set log.level=loud" \
     "daemon config module-config blockchain --patch-json {\"log\": {\"level\": \"loud\"}}" \
-    "daemon config module-config blockchain --set log.level=77777777777777777777777"
+    "daemon config module-config blockchain --set log.level=77777777777777777777777" \
+    "daemon config module-config blockchain --set {\"log\":{\"level\":\"loud==\"}}" \
+    "$DENY --contract storage_module daemon config module-config blockchain --set log.level=loud"
   launch faulty27 "$D1"
   await_exit 120
   cat "$LOUT"
-  [ "$LCODE" = 1 ] && [ "$(grep -c "^config/own-changes, line\|^lcn-node: config/own-changes, line" "$LOUT")" = 9 ] || return 1
-  for f in 3 4 5 6 7 8 9 10 11; do grep -q "own-changes, line $f: " "$LOUT" || { echo "  line $f is not named"; return 1; }; done
+  [ "$LCODE" = 1 ] && [ "$(grep -c "^config/own-changes, line\|^lcn-node: config/own-changes, line" "$LOUT")" = 11 ] || return 1
+  for f in 3 4 5 6 7 8 9 10 11 12 13; do grep -q "own-changes, line $f: " "$LOUT" || { echo "  line $f is not named"; return 1; }; done
   grep -q "nothing was changed" "$LOUT" && ! grep -q "logosd started\|loud\|77777" "$LOUT" &&
     [ "$(cksum <"$DC1")" = "$before" ] && [ "$(logosd_pid "$D1")" = "$pid" ] || return 1
   "$LN" --data-dir "$D1" changes >"$LC/changes27" 2>&1 && { echo "  changes ended with 0"; return 1; }
-  [ "$(grep -c "own-changes, line" "$LC/changes27")" = 9 ] && ! grep -q "loud\|77777" "$LC/changes27" || { cat "$LC/changes27"; return 1; }
+  [ "$(grep -c "own-changes, line" "$LC/changes27")" = 11 ] && ! grep -q "loud\|77777" "$LC/changes27" || { cat "$LC/changes27"; return 1; }
   # Who else can write the file decides who may do what.
   chmod 644 "$OWN"
   launch rights27 "$D1"
@@ -1277,12 +1279,12 @@ c27() {
   cat "$LOUT"
   [ "$LCODE" = 1 ] && grep -q "chmod 600" "$LOUT" || return 1
   chmod 600 "$OWN"
-  sed -i.bak '3,11s/^/# /' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  sed -i.bak '3,13s/^/# /' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
   "$LN" --data-dir "$D1" changes || return 1
   run_ready corrected27 "$D1"
 }
 if c27; then
-  pass 27 "9 lines named at once and no value, nothing set, no logosd; with # before them the node starts; 0644 is refused"
+  pass 27 "11 lines named at once and no value, nothing set, no logosd; with # before them the node starts; 0644 is refused"
 else
   fail 27 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi
