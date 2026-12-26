@@ -121,6 +121,9 @@ in
         "${lcn-node.own-changes-check}/bin/own-changes-check" 2>&1 | tee "$out"
       '';
 
+  # The same reader as a program (docs/OWN-RULES-READER.md), with no package of this repository.
+  own-rules-reader = packages.own-rules-reader.check;
+
   e2e-packaged =
     pkgs.runCommand "lcn-node-e2e-packaged"
       {

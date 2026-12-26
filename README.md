@@ -196,6 +196,9 @@ nix build .#checks.x86_64-linux.policy --no-update-lock-file
 # config/own-changes without a node: names, versions, faulty lines, the way from a rule to a line, the file's rights
 nix build .#checks.x86_64-linux.own-changes --no-update-lock-file
 
+# The same reader as a program for other launchers (docs/OWN-RULES-READER.md)
+nix build .#checks.x86_64-linux.own-rules-reader --no-update-lock-file
+
 # 29-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file
 

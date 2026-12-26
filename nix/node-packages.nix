@@ -167,6 +167,9 @@ let
     '';
   };
 
+  # The reader of config/own-changes as a program, for callers that are not written in Nim.
+  own-rules-reader = import ./own-rules-reader.nix { inherit system logosd-nim; };
+
   lcn-node = nimProgram {
     pname = "lcn-node";
     main = "lcn_node";
@@ -206,6 +209,7 @@ in
     lcn-pack
     pack-all
     lcn-pkg
+    own-rules-reader
     logosd
     logosctl
     logos-module-host
