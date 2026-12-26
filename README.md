@@ -88,7 +88,7 @@ The state is **moved, not copied**: the old instances are retired, and an older 
 
 A module whose configuration schema changed gets a new instance too, since an instance keeps its configuration binding (CONFIGURATION l.145, l.255). Its new configuration is this build's, complete. Its whole state directory moves with it: for `blockchain` that is the chain, the keystore and the spend records (`spends.cbor`), so `spend_status` still answers for a request made before the upgrade.
 
-An upgrade that fails (a module that does not start, an interrupted launcher) can be run again with the same or a newer build: it continues the moves that did not finish. The configuration it replaced is kept in `logs/pre-upgrade-configuration-<time>.cbor`. A taken port stops the upgrade before it writes anything.
+An upgrade that fails (a module that does not start, an interrupted launcher) can be run again with the same or a newer build: it continues the moves that did not finish. The configuration it replaced is kept in `logs/pre-upgrade-configuration-<time>.cbor`, also when no module had to move. A taken port stops the upgrade before it writes anything.
 
 Path-only changes under equal bytes are re-applied cleanly offline with `daemon config set`.
 
@@ -159,7 +159,7 @@ nix build .#checks.x86_64-linux.e2e-packaged --no-update-lock-file
 # The launcher's policy: who may call the operator-only methods of blockchain and storage
 nix build .#checks.x86_64-linux.policy --no-update-lock-file
 
-# 20-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
+# 23-case launcher lifecycle check suite (7 modules + W3-S stop + lcn-node upgrade)
 nix build .#checks.x86_64-linux.launcher --no-update-lock-file
 
 # Static linking (mobile plan M2.1): the Rust SDK's meter_module and the C++ SDK's template

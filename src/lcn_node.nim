@@ -912,6 +912,17 @@ proc writeDiag(n: Node, abortAt = 0) =
   if d.code != 0 and not d.aborted:
     warn("the readable copy config/daemon-config.diag was not written: " & why(d))
 
+proc keepReplaced(n: Node, held, kind: string): string =
+  ## Keeps the configuration that is about to be replaced, and returns its name in
+  ## logs/.
+  result = kind & "-configuration-" & now().format("yyyyMMdd'-'HHmmss") & ".cbor"
+  let path = n.dir / "logs" / result
+  try:
+    writeFile(path, held)
+    setFilePermissions(path, {fpUserRead, fpUserWrite})
+  except CatchableError as e:
+    die("cannot keep the replaced configuration in " & path & ": " & e.msg)
+
 proc firstRun(n: Node, o: Opts): NodeConfig =
   let creating = n.dir / CreatingMarker
   writeAtomically(creating, "lcn-node first run, pid " & $getpid() & ", " & $now() & "\n")
@@ -1095,13 +1106,7 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
 
   say("--- the configuration logosd holds differs from this build's; it is set again:")
   if recorded != heldHash:
-    let name = "replaced-configuration-" & now().format("yyyyMMdd'-'HHmmss") & ".cbor"
-    let path = n.dir / "logs" / name
-    try:
-      writeFile(path, held)
-      setFilePermissions(path, {fpUserRead, fpUserWrite})
-    except CatchableError as e:
-      die("cannot keep the replaced configuration in " & path & ": " & e.msg)
+    let name = n.keepReplaced(held, "replaced")
     say(
       "  it was changed by hand (it is not the one lcn-node set last): it is replaced, " &
         "and kept in logs/" & name
@@ -1926,6 +1931,8 @@ proc cmdUpgrade(o: Opts) =
   if transfers.len == 0:
     say("lcn-node upgrade: all 7 modules match this build; no state_transfers needed")
     if toStr(candCfg.bytes) != held:
+      let keptName = n.keepReplaced(held, "pre-upgrade")
+      say("  the configuration before this upgrade is kept in logs/" & keptName)
       let cfg = n.dir / "config" / "daemon-config.cbor"
       writeAtomically(cfg, toStr(candCfg.bytes))
       let s = n.ctl(["daemon", "config", "set", "@" & cfg], 60_000, abortAt = 1)
@@ -1962,14 +1969,7 @@ proc cmdUpgrade(o: Opts) =
     runtimeId = runtimeId,
     genesisPath = saved.genesis,
   )
-  # The configuration this replaces is kept, as `laterRun` keeps a hand-made one.
-  let keptName = "pre-upgrade-configuration-" & now().format("yyyyMMdd'-'HHmmss") & ".cbor"
-  let keptPath = n.dir / "logs" / keptName
-  try:
-    writeFile(keptPath, held)
-    setFilePermissions(keptPath, {fpUserRead, fpUserWrite})
-  except CatchableError as e:
-    die("cannot keep the current configuration in " & keptPath & ": " & e.msg)
+  let keptName = n.keepReplaced(held, "pre-upgrade")
   say("  the configuration before this upgrade is kept in logs/" & keptName)
   say(
     "  the state is moved, not copied: the way back is a copy of " & n.session /

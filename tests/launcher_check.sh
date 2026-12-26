@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ported 22-case launcher lifecycle check suite for lcn-node L3
+# Ported 23-case launcher lifecycle check suite for lcn-node L3
 # (7 modules: storage, lez_rln, rln, membership_alloc, delivery, blockchain, openmetrics;
 # W3-S orchestrated stop + state-preserving `lcn-node upgrade`).
 #
@@ -989,6 +989,55 @@ else
   fail 16 "exit $code"
 fi
 
+# --- 23. An upgrade with nothing to move ----------------------------------------
+# Two policy rules of an operator's own, one allow and one deny, on the first
+# contract of the launcher's policy. With `--file FILE` they go into FILE, else
+# to the running node.
+own_rules() {
+  local root kind
+  root=$(lj "$D1" policy show --file "$DC1" | jq -r '[.. | objects | .schema_root? | strings][0]')
+  for kind in allow deny; do
+    lj "$D1" policy add-rule "$@" --kind $kind --subject-instance lcn_call --contract "$root" \
+      --action call --provider openmetrics >/dev/null || { echo "  the $kind rule is refused"; return 1; }
+  done
+}
+rules_in() {
+  lj "$D1" policy show --file "$1" |
+    jq '[.. | objects | select(.kind? == "allow" or .kind? == "deny")] | length'
+}
+kept_files() { find "$D1/logs" -name "$1-configuration-*.cbor" | sort; }
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+DC1=$D1/session/daemon-config.cbor
+
+step "check 23: an upgrade with nothing to move keeps the configuration it replaces"
+c23() {
+  local own kept
+  own=$(rules_in "$DC1") && [ "$own" -gt 0 ] || return 1
+  own_rules --file "$DC1" || return 1
+  [ "$(rules_in "$DC1")" = $((own + 2)) ] || return 1
+  cp "$DC1" "$LC/own-rules.cbor"
+  launch upgsame23 "$D1" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && grep -q "all 7 modules match this build" "$LOUT" || return 1
+  [ "$(rules_in "$DC1")" = "$own" ] || return 1
+  kept=$(kept_files pre-upgrade)
+  [ -n "$kept" ] || { echo "  no copy is kept"; return 1; }
+  cmp "$kept" "$LC/own-rules.cbor" && [ "$(mode_of "$kept")" = 600 ] || return 1
+  grep -q "kept in logs/${kept##*/}" "$LOUT" || return 1
+  # Nothing to replace: no other copy.
+  launch upgnone23 "$D1" upgrade
+  await_exit 120
+  cat "$LOUT"
+  [ "$LCODE" = 0 ] && ! grep -q "kept in logs/" "$LOUT" && [ "$(kept_files pre-upgrade)" = "$kept" ]
+}
+if c23; then
+  pass 23 "the replaced configuration is kept 0600 with the operator's rules; with nothing to replace, no copy"
+else
+  fail 23 "$(tail -5 "$LOUT")"
+fi
+leftover
+
 # --- 19. State-preserving upgrade (state_transfers) ---------------------------
 step "check 19: lcn-node upgrade with another library and another configuration declaration"
 c19() {
@@ -1116,11 +1165,11 @@ leftover
 # --- Summary ------------------------------------------------------------------
 step "the checks"
 n=0
-for i in $(seq 1 22); do
+for i in $(seq 1 23); do
   r=${RESULT[$i]:-not run}
   [ "$r" = pass ] && n=$((n + 1))
   printf '%2d  %s\n' "$i" "$r"
 done
-echo "$n/22 passed (total $((SECONDS - T0))s)"
-[ $n = 22 ] || die "$((22 - n)) check(s) did not pass"
+echo "$n/23 passed (total $((SECONDS - T0))s)"
+[ $n = 23 ] || die "$((23 - n)) check(s) did not pass"
 echo "LAUNCHER_CHECK_ALL_OK"
