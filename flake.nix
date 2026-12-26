@@ -2,18 +2,18 @@
   description = "lcn-node: one-command 7-module Logos Core node (Storage, LEZ RLN, RLN, Membership Alloc, Delivery, Blockchain, OpenMetrics) under logosd";
 
   inputs = {
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/acbae8c170d7485008c27a725edd342b4a0fde24";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/84caacca556b7c3c7e0728796b6e78b8103cf553";
     logos-sdk-nim = {
-      url = "github:logos-co/logos-sdk-nim/93bb892ffd04d2389d912c24069659ac9a1c6eb1";
+      url = "github:logos-co/logos-sdk-nim/f817819f9958d60aefd76e57da3ff51fffc0cf2b";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     logos-core-nim = {
-      url = "github:logos-co/logos-core-nim/e35ac5bf049ae93f2849d9071311e5ae782f1665";
+      url = "github:logos-co/logos-core-nim/743810af7a56c50796643c5e0cfd223fcb0ca0b5";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
     logosd-nim = {
-      url = "github:logos-co/logosd-nim/d91df1a3784488bd267f5a31662e01eed2d3d546";
+      url = "github:logos-co/logosd-nim/24921106bbaeccf0a1e8d989848e62826a3cbcf8";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logos-core-nim.follows = "logos-core-nim";
