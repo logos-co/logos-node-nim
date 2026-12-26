@@ -17,7 +17,8 @@ own-rules-reader = import "${lcn-node}/nix/own-rules-reader.nix" { inherit syste
 - It is built against the logosd that the caller locks. When that logosd's `logosctl` has an option of a rule that
   the reader does not know, **the build ends**: the option has to be put into a list in `src/ownrules.nim` first.
 - `own-rules-reader.check` runs the cases of `tests/own_rules_cases.json` (`tests/own_rules_check.py`).
-- Systems: Linux and macOS. The checks of the file are POSIX calls, so there is no build for Windows yet.
+- Systems: Linux and macOS. The source also compiles for Windows, but the check of who can change the file is not
+  built there yet: `read` and `add` refuse and say so. `lines` and `contracts` need no such check.
 
 ## Form
 

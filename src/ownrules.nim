@@ -21,7 +21,9 @@
 ##
 ## Nothing here starts a program: the caller runs the commands.
 
-import std/[algorithm, json, os, posix, sequtils, sets, strutils, tables]
+import std/[algorithm, json, os, sequtils, sets, strutils, tables]
+when defined(posix):
+  import std/posix
 import results
 import logos_sdk_common/base/hex
 import logos_sdk_common/cbor
@@ -1419,40 +1421,6 @@ proc inVersion*(line: RuleLine, contract: string): string =
 
 # The file --------------------------------------------------------------------------------
 
-var O_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
-  # `std/posix` does not have it.
-
-proc checkRights(path: string, st: Stat, here: string): Result[void, string] =
-  if not S_ISREG(st.st_mode):
-    return err(path & " is not a regular file")
-  if st.st_uid != geteuid():
-    return err(
-      path & " belongs to another user. It has to be yours: it gives rights on " & here
-    )
-  if (st.st_mode.int and 0o7777) != 0o600:
-    return err(
-      path &
-        " can be read or changed by others, or is not yours to change (its rights are " &
-        toOct(st.st_mode.int and 0o7777, 4) & "). Run: chmod 600 " & quoteShell(path)
-    )
-  ok()
-
-proc checkPlace(dir: string): Result[void, string] =
-  ## Who can write into the directory can replace the file.
-  var st: Stat
-  if lstat(cstring(dir), st) != 0:
-    return err(dir & ": " & $strerror(errno))
-  if S_ISLNK(st.st_mode):
-    return err(dir & " is a symbolic link: it has to be a directory of yours")
-  if not S_ISDIR(st.st_mode):
-    return err(dir & " is not a directory")
-  if st.st_uid != geteuid() or (st.st_mode.int and 0o022) != 0:
-    return err(
-      dir & " can be changed by others, and with it " & OwnChangesName &
-        ". Run: chmod 700 " & quoteShell(dir)
-    )
-  ok()
-
 func controlLine*(text: string): int =
   ## The first line that holds a control character; 0: none does.
   for i, c in text:
@@ -1461,47 +1429,95 @@ func controlLine*(text: string): int =
         c == '\xc2' and i < text.high and text[i + 1] in {'\x80' .. '\x9f'}:
       return text[0 .. i].count('\n') + 1
 
-proc readOwn*(path: string, here = Here): Result[Opt[string], string] =
-  ## The file's text; none when there is no file.
-  ?checkPlace(path.parentDir)
-  let fd = posix.open(cstring(path), O_RDONLY or O_NOFOLLOW or O_NONBLOCK or O_CLOEXEC)
-  if fd < 0:
-    let e = errno
-    if e == ENOENT:
-      return ok(Opt.none(string))
-    if e == ELOOP:
-      return err(path & " is a symbolic link: it has to be a regular file of yours")
-    return err(path & " cannot be opened: " & $strerror(e))
-  defer:
-    discard posix.close(fd)
-  var st: Stat
-  if fstat(fd, st) != 0:
-    return err(path & ": " & $strerror(errno))
-  ?checkRights(path, st, here)
-  if st.st_size > MaxOwnBytes:
-    return err(path & " is larger than " & $MaxOwnBytes & " bytes")
-  var text = ""
-  var buf = newString(65_536)
-  while true:
-    let r = posix.read(fd, addr buf[0], buf.len)
-    if r < 0:
-      if errno == EINTR:
-        continue
-      return err(path & " cannot be read: " & $strerror(errno))
-    if r == 0:
-      break
-    text.add(buf[0 ..< r])
-    if text.len > MaxOwnBytes:
-      return err(path & " is larger than " & $MaxOwnBytes & " bytes")
-  let line = text.controlLine
-  if line > 0:
-    return err(path & ": line " & $line & " holds a control character")
-  ok(Opt.some(text))
+when defined(posix):
+  var O_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+    # `std/posix` does not have it.
 
-proc writeOwn*(path, text: string): Result[void, string] =
-  ## A new file with the same rights, renamed over the old one: a reader finds the
-  ## old text or the new one.
-  writeAtomic(path.parentDir, path.extractFilename, text.toOpenArrayByte(0, text.high))
+  proc checkRights(path: string, st: Stat, here: string): Result[void, string] =
+    if not S_ISREG(st.st_mode):
+      return err(path & " is not a regular file")
+    if st.st_uid != geteuid():
+      return err(
+        path & " belongs to another user. It has to be yours: it gives rights on " & here
+      )
+    if (st.st_mode.int and 0o7777) != 0o600:
+      return err(
+        path &
+          " can be read or changed by others, or is not yours to change (its rights are " &
+          toOct(st.st_mode.int and 0o7777, 4) & "). Run: chmod 600 " & quoteShell(path)
+      )
+    ok()
+
+  proc checkPlace(dir: string): Result[void, string] =
+    ## Who can write into the directory can replace the file.
+    var st: Stat
+    if lstat(cstring(dir), st) != 0:
+      return err(dir & ": " & $strerror(errno))
+    if S_ISLNK(st.st_mode):
+      return err(dir & " is a symbolic link: it has to be a directory of yours")
+    if not S_ISDIR(st.st_mode):
+      return err(dir & " is not a directory")
+    if st.st_uid != geteuid() or (st.st_mode.int and 0o022) != 0:
+      return err(
+        dir & " can be changed by others, and with it " & OwnChangesName &
+          ". Run: chmod 700 " & quoteShell(dir)
+      )
+    ok()
+
+  proc readOwn*(path: string, here = Here): Result[Opt[string], string] =
+    ## The file's text; none when there is no file.
+    ?checkPlace(path.parentDir)
+    let fd =
+      posix.open(cstring(path), O_RDONLY or O_NOFOLLOW or O_NONBLOCK or O_CLOEXEC)
+    if fd < 0:
+      let e = errno
+      if e == ENOENT:
+        return ok(Opt.none(string))
+      if e == ELOOP:
+        return err(path & " is a symbolic link: it has to be a regular file of yours")
+      return err(path & " cannot be opened: " & $strerror(e))
+    defer:
+      discard posix.close(fd)
+    var st: Stat
+    if fstat(fd, st) != 0:
+      return err(path & ": " & $strerror(errno))
+    ?checkRights(path, st, here)
+    if st.st_size > MaxOwnBytes:
+      return err(path & " is larger than " & $MaxOwnBytes & " bytes")
+    var text = ""
+    var buf = newString(65_536)
+    while true:
+      let r = posix.read(fd, addr buf[0], buf.len)
+      if r < 0:
+        if errno == EINTR:
+          continue
+        return err(path & " cannot be read: " & $strerror(errno))
+      if r == 0:
+        break
+      text.add(buf[0 ..< r])
+      if text.len > MaxOwnBytes:
+        return err(path & " is larger than " & $MaxOwnBytes & " bytes")
+    let line = text.controlLine
+    if line > 0:
+      return err(path & ": line " & $line & " holds a control character")
+    ok(Opt.some(text))
+
+  proc writeOwn*(path, text: string): Result[void, string] =
+    ## A new file with the same rights, renamed over the old one: a reader finds the
+    ## old text or the new one.
+    writeAtomic(
+      path.parentDir, path.extractFilename, text.toOpenArrayByte(0, text.high)
+    )
+
+else:
+  const NotHere =
+    "this system has no check yet of who can change the file, so it is not read or written"
+
+  proc readOwn*(path: string, here = Here): Result[Opt[string], string] =
+    err(path & ": " & NotHere)
+
+  proc writeOwn*(path, text: string): Result[void, string] =
+    err(path & ": " & NotHere)
 
 proc appended*(before, added: string): string =
   ## `before` as it is, byte by byte, and `added` after it, between empty lines: a line
