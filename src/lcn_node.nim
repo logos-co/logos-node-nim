@@ -21,8 +21,8 @@
 
 import
   std/[
-    json, monotimes, nativesockets, net, os, posix, sequtils, sets, strutils, tables,
-    times,
+    algorithm, json, monotimes, nativesockets, net, os, posix, sequtils, sets, strutils,
+    tables, times,
   ]
 import results
 import logos_sdk_common/cbor
@@ -1082,6 +1082,7 @@ type
     controls: seq[int] ## the places in `lines` that give control of the Runtime
     taken: seq[string] ## deny rules of the running node, as lines for the file
     takenMeanings: seq[Meaning]
+    takenGave: Table[seq[byte], int] ## for each rule of theirs, the place in `taken`
     addition: string ## `taken` with its comments
     faults: seq[string]
     inFile: bool ## a fault is in the file, not in a rule of the running node
@@ -1094,9 +1095,10 @@ type
 
 const RulePlace = "policy.rules[" ## how logosd's note on a rule begins
 
-proc interfacesLeft(own: Own): seq[(int, string)] =
+proc interfacesLeft(own: Own, gave: Table[seq[byte], int]): seq[(int, string)] =
   ## [IMPL-DECISION G1425] The lines whose rule holds for a contract and not for the
-  ## interfaces that its module implements, by their place. Asked of the finished
+  ## interfaces that its module implements, by their place in `gave`, which is `own`'s
+  ## for the file's lines or for those taken over. Asked of the finished
   ## configuration: another line may have the interface.
   let dc = decode(LcnDaemonConfig, own.bytes).valueOr:
     return
@@ -1116,7 +1118,7 @@ proc interfacesLeft(own: Own): seq[(int, string)] =
       except ValueError:
         continue
     if i in 0 .. rules.high:
-      let its = (own.gave.getOrDefault(key(cborOf(rules[i])), -1), note[stop + 2 .. ^1])
+      let its = (gave.getOrDefault(key(cborOf(rules[i])), -1), note[stop + 2 .. ^1])
       if its[0] >= 0 and its notin result:
         result.add(its)
 
@@ -1247,7 +1249,7 @@ proc activeInstances(dc: LcnDaemonConfig, other: InstanceNames): InstanceNames =
 proc namesIn(dc: LcnDaemonConfig, now: Side, names: NodeNames): NodeNames =
   ## What the names in a configuration mean that another build may have made: its
   ## instances, and the contracts of its packages. A package that is gone leaves
-  ## those of `names`, this build's: most contracts are the same.
+  ## those of `names`, this build's: most contracts are the same. `unread` names it.
   var paths = now.paths
   for m in dc.modules.get(@[]):
     if m.implementation.kind != LcnAppImplementationKind.Process_hosted_dynamic:
@@ -1278,6 +1280,8 @@ proc namesIn(dc: LcnDaemonConfig, now: Side, names: NodeNames): NodeNames =
   for c in names.contracts:
     if c.name notin its:
       result.contracts.add(c)
+      if c.name notin result.unread:
+        result.unread.add(c.name)
 
 func commandKey(command: seq[string]): string =
   command.join("\0")
@@ -1302,7 +1306,7 @@ proc asLine(n: Node, rule: CborValue, names: NodeNames): Result[Written, string]
 
 proc joined(
     rules: seq[Written], names: NodeNames
-): seq[tuple[text, remark: string, rule: CborValue]] =
+): seq[tuple[text, remark: string, rules: seq[CborValue]]] =
   ## The rules as few lines, each with a remark for the file. Rules for every
   ## version of a contract are one line without a version.
   let have = rules.mapIt(it.command).toHashSet
@@ -1312,14 +1316,15 @@ proc joined(
       continue
     done.incl(r.command)
     if r.line.version.len == 0:
-      result.add((r.line.text, "", r.rule))
+      result.add((r.line.text, "", @[r.rule]))
       continue
     let all = meaningOf(r.line.inVersion(r.line.module), names)
     let its = all.commands.mapIt(commandKey(it))
     if all.faults.len == 0 and its.allIt(it in have):
       for x in its:
         done.incl(x)
-      result.add((r.line.inVersion(r.line.module), "", r.rule))
+      let theirs = rules.filterIt(it.command in its).mapIt(it.rule)
+      result.add((r.line.inVersion(r.line.module), "", theirs))
       continue
     var open: seq[string]
     for c in names.contracts:
@@ -1333,7 +1338,7 @@ proc joined(
       else:
         r.line.module & " provides " & open.join(" and ") & " too, where the next line " &
           "refuses nothing. Without :" & r.line.version & " it is for all of them"
-    result.add((r.line.text, remark, r.rule))
+    result.add((r.line.text, remark, @[r.rule]))
 
 proc ruleIndex(rules: seq[LcnApRule], one: CborValue): int =
   for i, r in rules:
@@ -1358,6 +1363,7 @@ proc ownOf(n: Node, base: seq[byte], now: Side, held: string): Own =
   var names: NodeNames
   if result.lines.len > 0:
     names = namesFor(now)
+    result.contracts = names.contracts
     proc fault(own: var Own, i: int, text: string) =
       own.inFile = true
       own.faults.add(
@@ -1371,10 +1377,9 @@ proc ownOf(n: Node, base: seq[byte], now: Side, held: string): Own =
         result.fault(i, f)
     let run = n.runLines(base, result.meanings)
     for (i, text) in run.faults:
-      result.fault(i, text)
+      result.fault(i, hushed(text, result.lines[i].text))
     result.notes = run.notes
     result.gave = run.gave
-    result.contracts = names.contracts
     result.controls = run.controls
     result.bytes = run.bytes
     result.aborted = run.aborted
@@ -1408,59 +1413,92 @@ proc ownOf(n: Node, base: seq[byte], now: Side, held: string): Own =
   if denies.len == 0:
     return
 
-  let removal = proc(rule: CborValue): string =
-    "\n  lcn-node drops no deny rule by itself. Write what it is for as a line in config/" &
-      OwnChangesName & " if you still need it, and remove the rule:\n  lcn-node" &
-      n.dirArg & " ctl policy remove-rule --index " &
-      $ruleIndex(policyRules(heldDc), rule) & (
-      if sessionHeld(n.session): ""
-      else: " --file " & quoteShell(n.session / "daemon-config.cbor")
-    )
   if result.lines.len == 0:
     names = namesFor(now)
+  result.contracts = names.contracts
   let heldNames = namesIn(heldDc, now, names)
   var written: seq[Written]
+  var unsaid: seq[CborValue] ## what no line can say, or this build does not have
+  proc sayRemoval(own: var Own) =
+    ## The commands that take the rules of `unsaid` away. `logosctl` removes by place,
+    ## and what stands behind moves up: one command for each rule, the last one first.
+    let rules = policyRules(heldDc)
+    let places = unsaid.mapIt(ruleIndex(rules, it)).deduplicate.sorted(Descending)
+    let several = places.len > 1
+    var text =
+      "lcn-node drops no deny rule by itself. Write what " &
+      (if several: "these rules are" else: "the rule is") & " for as a line in config/" &
+      OwnChangesName & " if you still need it, and remove " &
+      (if several: "the rules, in this order:" else: "the rule:")
+    for at in places:
+      text.add(
+        "\n  lcn-node" & n.dirArg & " ctl policy remove-rule --index " & $at & (
+          if sessionHeld(n.session): ""
+          else: " --file " & quoteShell(n.session / "daemon-config.cbor")
+        )
+      )
+    # The other scopes of such a rule go with it.
+    let without = unsaid.mapIt(key(it)).toHashSet
+    let more = written.filterIt(
+      key(it.rule) notin without and ruleIndex(rules, it.rule) in places
+    )
+    if more.len > 0:
+      text.add("\nThat takes this away too. As lines for the file:")
+      for w in more:
+        text.add("\n  " & w.line.text)
+    own.faults.add(text)
+
   for rule in denies:
     let w = n.asLine(rule, heldNames)
     if w.isErr:
+      unsaid.add(rule)
       result.faults.add(
         "a deny rule that was set with logosctl cannot be written into config/" &
-          OwnChangesName & " (" & w.error & "):\n  " & shortDiag(rule) & removal(rule)
+          OwnChangesName & " (" & w.error & "):\n  " & shortDiag(rule)
       )
     else:
       written.add(w.get)
   if result.faults.len > 0:
+    result.sayRemoval()
     return
   var have: HashSet[string]
   for m in result.meanings:
     for c in m.commands:
       have.incl(commandKey(c))
-  var rules: seq[CborValue]
-  for (text, remark, rule) in joined(written, heldNames):
+  var rules: seq[seq[CborValue]]
+  for (text, remark, its) in joined(written, heldNames):
     let m = meaningOf(text, names)
     if m.faults.len > 0:
+      unsaid.add(its)
       result.faults.add(
         "a deny rule that was set with logosctl does not fit this build: " & m.faults[0] &
-          "\n  " & text & removal(rule)
+          "\n  " & text
       )
       continue
     if m.commands.allIt(commandKey(it) in have):
       continue # The file says it already, under a present name.
     result.takenMeanings.add(m)
     result.taken.add(text)
-    rules.add(rule)
+    rules.add(its)
     if remark.len > 0:
       result.addition.add("# " & remark & "\n")
     result.addition.add(text & "\n")
-  if result.faults.len > 0 or result.taken.len == 0:
+  if result.faults.len > 0:
+    result.sayRemoval()
+    return
+  if result.taken.len == 0:
     return
   let run = n.runLines(result.bytes, result.takenMeanings)
   for (i, text) in run.faults:
+    unsaid.add(rules[i])
     result.faults.add(
       "a deny rule that was set with logosctl does not fit this build: " & text & "\n  " &
-        result.taken[i] & removal(rules[i])
+        result.taken[i]
     )
+  if result.faults.len > 0:
+    result.sayRemoval()
   result.aborted = run.aborted
+  result.takenGave = run.gave
   result.bytes = run.bytes
   result.changed = true
   result.addition =
@@ -1485,6 +1523,7 @@ proc keepOwn(n: Node, own: Own): bool =
 
 var hindering: seq[string]
   ## the operator's deny lines that can hide from lcn-node that the node is ready
+var ownDenies: bool ## the operator has a deny rule; lcn-node sets none itself
 
 proc hinders(own: Own): seq[string] =
   for i, m in own.meanings:
@@ -1499,6 +1538,7 @@ proc plural(n: int, one: string): string =
 
 proc sayOwn(n: Node, own: Own) =
   hindering = hinders(own)
+  ownDenies = own.taken.len > 0 or own.meanings.anyIt(it.kind == "deny")
   let present = own.lines.mapIt(it.text).toHashSet
   let gone = ownLines(readOr(n.appliedPath, "")).filterIt(it.text notin present)
   if own.lines.len + own.taken.len + gone.len == 0:
@@ -1513,7 +1553,7 @@ proc sayOwn(n: Node, own: Own) =
           plural(own.lines.len - rules, "setting") & ")"
     )
   )
-  for (i, note) in own.notes & own.interfacesLeft:
+  for (i, note) in own.notes & own.interfacesLeft(own.gave):
     if own.meanings[i].kind == "deny":
       say("  line " & $own.lines[i].number & ": " & note)
   for i, m in own.meanings:
@@ -1531,9 +1571,10 @@ proc sayOwn(n: Node, own: Own) =
         " set with logosctl: written into config/" & OwnChangesName &
         ", so that the next start has it too"
     )
+    let left = own.interfacesLeft(own.takenGave)
     for i, text in own.taken:
       say("    " & text)
-      for note in own.takenMeanings[i].notes:
+      for note in own.takenMeanings[i].notes & left.filterIt(it[0] == i).mapIt(it[1]):
         say("      " & note)
   if gone.len > 0:
     say("  taken out of config/" & OwnChangesName & ", so it no longer holds:")
@@ -1635,6 +1676,17 @@ proc countOf(rules: seq[LcnApRule], what: string): string =
   $rules.len & (if one: " policy rule " else: " policy rules ") &
     what % (if one: "es" else: "") & " (" & kinds.join(", ") & ")"
 
+proc asLines(
+    n: Node, rules: seq[LcnApRule], dc: LcnDaemonConfig, now: Side
+): seq[string] =
+  ## Rules of the configuration `dc` as lines for the file; one that no line can say
+  ## as it is.
+  let names = namesIn(dc, now, namesFor(now))
+  for r in rules:
+    for x in apart(r):
+      let w = n.asLine(x, names)
+      result.add(if w.isOk: w.get.line.text else: shortDiag(x))
+
 proc sayReplaced(n: Node, h: HandChanges, kept: string, now: Side) =
   ## For `h.any`. `kept`: the name in config/ of the configuration that is replaced.
   if h.known:
@@ -1657,11 +1709,8 @@ proc sayReplaced(n: Node, h: HandChanges, kept: string, now: Side) =
       say("  to keep one, put its line into config/" & OwnChangesName & ":")
       let heldDc = configFrom(readOr(n.dir / "config" / kept, "")).valueOr:
         die("the replaced configuration cannot be read again: " & error)
-      let names = namesIn(heldDc, now, namesFor(now))
-      for r in h.going:
-        for x in apart(r):
-          let w = n.asLine(x, names)
-          say("    " & (if w.isOk: w.get.line.text else: shortDiag(x)))
+      for x in n.asLines(h.going, heldDc, now):
+        say("    " & x)
   if h.back.len > 0:
     say(
       "  " &
@@ -1740,6 +1789,24 @@ proc firstRun(n: Node, o: Opts): NodeConfig =
 
   say("lcn-node: the first run in " & n.dir & " (network: " & networkName(o.network) & ")")
 
+  # Daemon configuration. Before the keystore step, which takes a while: an unfinished
+  # first run leaves the operator's file, and it can have a fault.
+  result = configOf(
+    n,
+    port = port,
+    blendPort = blendPort,
+    metricsPort = metricsPort,
+    network = o.network,
+    instances = defaultInstanceNames(),
+    genesisPath = genesisPath,
+  )
+  let own = n.ownChanges(
+    result.bytes,
+    n.side(result.instances),
+    "",
+    "The node was not started. The next start makes the first run again.",
+  )
+
   # In default devnet mode (no custom --genesis), generate the standalone devnet
   # keystore via `lcn-keygen` in a child process [F6].
   let useDevnetKeygen = (o.network == npDevnet and genesisPath.len == 0)
@@ -1780,22 +1847,6 @@ proc firstRun(n: Node, o: Opts): NodeConfig =
       )
     removeDir(keygen / "scratch")
 
-  # Daemon configuration.
-  result = configOf(
-    n,
-    port = port,
-    blendPort = blendPort,
-    metricsPort = metricsPort,
-    network = o.network,
-    instances = defaultInstanceNames(),
-    genesisPath = genesisPath,
-  )
-  let own = n.ownChanges(
-    result.bytes,
-    n.side(result.instances),
-    "",
-    "The node was not started. The next start makes the first run again.",
-  )
   let cfg = n.lastConfigPath
   writeAtomically(cfg, toStr(own.bytes))
   say(
@@ -2245,9 +2296,11 @@ proc hidden(what, who: string): string =
     if hindering.len > 0:
       "Take this out of config/" & OwnChangesName & ", or name the methods that it is " &
         "for:\n  " & hindering.join("\n  ")
-    else:
+    elif ownDenies:
       "A deny rule in config/" & OwnChangesName & " can do that: lcn-node changes shows " &
         "what each line gives"
+    else:
+      "You have no deny rule in config/" & OwnChangesName & ", so the cause is not there"
   )
 
 proc waitReady(
@@ -2324,6 +2377,8 @@ proc waitDeliveryRunning(
       return (wEnded, "")
     let left = (deadline - getMonoTime()).ms
     if left <= 0:
+      if refusals > 0:
+        return (wFailed, hidden("node_state of " & DeliveryModule, config.CliInstance))
       return (
         wFailed,
         "delivery did not reach node_state running within the startup timeout",
@@ -2347,7 +2402,7 @@ proc waitDeliveryRunning(
         let reason = res{"reason"}.getStr("unknown reason")
         return (wFailed, "delivery inner node failed to start: " & reason)
     refusals = (if r.refused: refusals + 1 else: 0)
-    if refusals >= RefusalsToStop:
+    if ownDenies and refusals >= RefusalsToStop:
       return (wFailed, hidden("node_state of " & DeliveryModule, config.CliInstance))
     os.sleep(200)
 
@@ -2369,9 +2424,10 @@ proc waitAllInstancesReady(
       lg.answered = true
       break
     refusals = (if s.refused: refusals + 1 else: 0)
-    if refusals >= RefusalsToStop:
+    let late = getMonoTime() > statusDeadline
+    if refusals > 0 and late or ownDenies and refusals >= RefusalsToStop:
       return (wFailed, hidden("status", config.CtlInstance))
-    if getMonoTime() > statusDeadline:
+    if late:
       return (
         wFailed,
         "logosd did not answer status within " & $(StatusTimeoutMs div 1000) & " s",
@@ -3203,7 +3259,7 @@ proc cmdChanges(o: Opts) =
     say("  checked for this build, whose `upgrade` gives new names:")
     for t in p.transfers:
       say("    " & t.`from` & " -> " & t.to)
-  let notes = own.notes & own.interfacesLeft
+  let notes = own.notes & own.interfacesLeft(own.gave)
   for i, line in own.lines:
     say("line " & $line.number & ": " & said(line.text))
     let m = own.meanings[i]
@@ -3229,13 +3285,20 @@ proc cmdChanges(o: Opts) =
     say(x)
   if own.taken.len > 0:
     say("set with logosctl, and not in the file yet. The next start or upgrade writes:")
-    for text in own.taken:
+    let left = own.interfacesLeft(own.takenGave)
+    for i, text in own.taken:
       say("  " & text)
+      for (at, note) in left:
+        if at == i:
+          say("    " & note)
   let hand = n.handChanges(p.held, own.bytes, p.config.bytes, own)
   if hand.known and hand.going.len > 0:
     say(
       "  " & countOf(hand.going, "of your own go$1 at the next start: not in the file")
     )
+    say("  to keep one, put its line into config/" & OwnChangesName & ":")
+    for x in n.asLines(hand.going, p.heldDc, n.side(p.config.instances)):
+      say("    " & x)
   let present = own.lines.mapIt(it.text).toHashSet
   for l in ownLines(readOr(n.appliedPath, "")):
     if l.text notin present:

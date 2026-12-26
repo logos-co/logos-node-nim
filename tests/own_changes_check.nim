@@ -224,7 +224,7 @@ refused(
 )
 refused("policy add-rule @rule.cbor", "written as options")
 refused("policy remove-rule --index 1", "nothing else")
-refused("--json " & Deny & "--contract storage_module", "no place in this file")
+refused("--json " & Deny & "--contract storage_module", "nothing else")
 refused(
   "policy add-rule --kind deny --subject-instance 'lcn_call' --action call", "quotes"
 )
@@ -300,6 +300,13 @@ want(
   "an allow for a version that is gone",
 )
 want(allow.movedTo(names, names).isNone, "an allow that stays is named")
+block:
+  var gone = names
+  gone.unread = @[BlockchainModule]
+  want(
+    "is not known" in allow.movedTo(gone, names).get(""),
+    "an allow whose earlier package is gone is not named",
+  )
 want(
   meaningOf(Allow & "--contract blockchain_module:v2 --method node_info", names)
     .movedTo(before, names).isNone,
@@ -313,6 +320,18 @@ for (line, state, control) in [
   (Deny & "--contract delivery_module", true, false),
   (Deny & "--contract delivery_module --method send", false, false),
   (Deny & "--contract storage_module", false, false),
+  (
+    "policy add-rule --kind deny --subject-instance lcn_call --action establish-route " &
+      "--contract delivery_module",
+    true,
+    false,
+  ),
+  (
+    "policy add-rule --kind deny --subject-instance lcn_call --action subscribe-event " &
+      "--contract delivery_module",
+    false,
+    false,
+  ),
   (
     "policy add-rule --kind deny --subject-instance logosctl --scope runtime-control " &
       "--method list_modules",
@@ -446,6 +465,61 @@ for (text, shown) in {
   Deny & "--contract storage_module": Deny & "--contract storage_module",
 }:
   want(said(text) == shown, "shown as " & said(text))
+# A line at fault is shown and explained without what may be part of a value: `HUSH`.
+const Setting = "daemon config module-config blockchain "
+for (text, its) in {
+  Setting & "--patch-json {\"store\": {\"key\": \"HUSH\"}}":
+    (Setting & "--patch-json …", "belongs to no option"),
+  Setting & "--set wallet.phrase=one two HUSH":
+    (Setting & "--set wallet.phrase=…", "belongs to no option"),
+  Setting & "--set wallet.phrase=one HUSH":
+    (Setting & "--set wallet.phrase=…", "belongs to no option"),
+  Setting & "--set wallet.phrase = HUSH":
+    (Setting & "--set …", "--set takes KEY=VALUE"),
+  Setting & "--set wallet.phrase=one --HUSH":
+    (Setting & "--set wallet.phrase=…", "an option is unknown"),
+  Setting & "--set --HUSH": (Setting & "--set …", "--set has no value"),
+  Setting & "--set HUSH": (Setting & "--set …", "--set takes KEY=VALUE"),
+  Setting & "--set =HUSH": (Setting & "--set …", "--set takes KEY=VALUE"),
+  Setting & "--set": (Setting & "--set", "--set has no value"),
+  Setting & "--json {\"key\":\"HUSH\"}":
+    (Setting & "--json …", "--json has no place in this file"),
+  Setting & "--json={\"key\":\"HUSH\"}":
+    (Setting & "--json=…", "--json has no place in this file"),
+  Setting & "-HUSH": (Setting & "…", "belongs to no option"),
+  Setting & "@HUSH": (Setting & "…", "a file has no place"),
+  Setting & "--patch-json {\"key\":HUSH}":
+    (Setting & "--patch-json …", "--patch-json"),
+  "daemon config module-config --set a=HUSH blockchain":
+    ("daemon config module-config --set a=…", "say which instance"),
+  "daemon config module-config wallet.phrase=HUSH":
+    ("daemon config module-config …", "say which instance"),
+  "daemon config module-confg blockchain --set a=HUSH":
+    ("daemon config … --set a=…", "nothing else"),
+  "HUSH two": ("…", "nothing else"),
+}:
+  let (shown, why) = its
+  want(said(text) == shown, "shown as " & said(text) & ", not " & shown)
+  let m = meaningOf(text, names)
+  want(m.faults.anyIt(why in it), text & ": " & m.faults.join("; "))
+  want(
+    not m.faults.anyIt("HUSH" in it), text & " shows its value: " & m.faults.join("; ")
+  )
+# `logosctl` says these of a line that lcn-node finds nothing wrong with.
+for (text, message, shown) in [
+  (
+    Setting & "--set a.b=123456789012345678901",
+    "the number 123456789012345678901 is past 64 bits",
+    "the number … is past 64 bits",
+  ),
+  (
+    Setting & "--patch-json {\"a\":[{\"b\":\"HUSH\"}]}",
+    "a.b is HUSH, not one of [\"a\", \"b\"]",
+    "a.b is …, not one of [\"a\", \"b\"]",
+  ),
+  (Deny & "--contract storage_module", "no storage_module", "no storage_module"),
+]:
+  want(hushed(message, text) == shown, "said as " & hushed(message, text))
 want(
   meaningOf(
     "daemon config module-config blockchain --set log.level=warn --patch-json " &

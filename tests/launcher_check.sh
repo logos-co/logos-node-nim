@@ -529,11 +529,22 @@ cat "$LOUT"
 if [ "$LCODE" = 130 ] && [ -e "$D9/lcn-node.creating" ] && [ ! -e "$D9/lcn-node.json" ] &&
   [ -d "$D9/session" ] && [ -z "$(ksum "$D9")" ]; then
   echo "  left: lcn-node.creating, session/ without keystore"
+  # The operator's file outlives it, and a fault in it is found before the keystore step.
+  line9="policy add-rule --kind deny --subject-instance lcn_call --action call --contract storage_module --method storage.upload_init"
+  printf '%s\n' "${line9}x" >>"$D9/config/own-changes"
+  launch faulty9 "$D9"
+  await_exit 120
+  cat "$LOUT"
+  early9=no
+  [ "$LCODE" = 1 ] && grep -q "has no method" "$LOUT" && ! grep -q "devnet keystore" "$LOUT" && early9=yes
+  sed -i.bak 's/upload_initx$/upload_init/' "$D9/config/own-changes" && rm "$D9/config/own-changes.bak" &&
+    chmod 600 "$D9/config/own-changes"
   launch completes "$D9"
   if ready 600 && grep -q "unfinished first run" "$LOUT" && [ -e "$D9/lcn-node.json" ] &&
-    [ ! -e "$D9/lcn-node.creating" ] && devnet_keys "$D9" && rises "$D9"; then
+    [ ! -e "$D9/lcn-node.creating" ] && devnet_keys "$D9" && rises "$D9" && [ $early9 = yes ] &&
+    grep -q "1 line of your own (1 rule, 0 settings)" "$LOUT" && grep -qxF "$line9" "$D9/config/own-changes"; then
     stop_run
-    pass 9 "exit 130 left unfinished first run; next run completed it with devnet keys & blocks"
+    pass 9 "exit 130 left unfinished first run; next run completed it with devnet keys & blocks, and with the operator's line"
   else
     fail 9 "next run: $(tail -5 "$LOUT")"
   fi
@@ -1117,6 +1128,11 @@ esac
 exec "$P_LOGOSCTL" "\$@"
 END
   chmod +x "$LC/logosctl-edits"
+  # `changes` names what goes while it can still be kept.
+  "$LN" --data-dir "$D1" changes >"$LC/changes24" 2>&1 || { cat "$LC/changes24"; return 1; }
+  sed -n '/set with logosctl/,$p' "$LC/changes24"
+  grep -A3 "1 policy rule of your own goes at the next start" "$LC/changes24" |
+    grep -q -- "--kind allow .*--contract openmetrics_module .*openmetrics" || return 1
   launch_inner start24 "$D1" "LCN_NODE_LOGOSCTL=$LC/logosctl-edits"
   ready && all_ready "$D1" && stop_run && [ "$LCODE" = 0 ] || return 1
   grep "own-changes\|changed by hand\|policy rule\|deny rule" "$LOUT"
@@ -1242,16 +1258,18 @@ c27() {
     "$DENY --contract blockchain_module:v7" \
     "$DENY --contract rln_module --provider storage" \
     "daemon config module-config blockchain --set log.levle=warn" \
-    "daemon config module-config blockchain --set log.level=loud"
+    "daemon config module-config blockchain --set log.level=loud" \
+    "daemon config module-config blockchain --patch-json {\"log\": {\"level\": \"loud\"}}" \
+    "daemon config module-config blockchain --set log.level=77777777777777777777777"
   launch faulty27 "$D1"
   await_exit 120
   cat "$LOUT"
-  [ "$LCODE" = 1 ] && [ "$(grep -c "^config/own-changes, line\|^lcn-node: config/own-changes, line" "$LOUT")" = 7 ] || return 1
-  for f in 3 4 5 6 7 8 9; do grep -q "own-changes, line $f: " "$LOUT" || { echo "  line $f is not named"; return 1; }; done
-  grep -q "nothing was changed" "$LOUT" && ! grep -q "logosd started\|loud" "$LOUT" &&
+  [ "$LCODE" = 1 ] && [ "$(grep -c "^config/own-changes, line\|^lcn-node: config/own-changes, line" "$LOUT")" = 9 ] || return 1
+  for f in 3 4 5 6 7 8 9 10 11; do grep -q "own-changes, line $f: " "$LOUT" || { echo "  line $f is not named"; return 1; }; done
+  grep -q "nothing was changed" "$LOUT" && ! grep -q "logosd started\|loud\|77777" "$LOUT" &&
     [ "$(cksum <"$DC1")" = "$before" ] && [ "$(logosd_pid "$D1")" = "$pid" ] || return 1
   "$LN" --data-dir "$D1" changes >"$LC/changes27" 2>&1 && { echo "  changes ended with 0"; return 1; }
-  [ "$(grep -c "own-changes, line" "$LC/changes27")" = 7 ] || { cat "$LC/changes27"; return 1; }
+  [ "$(grep -c "own-changes, line" "$LC/changes27")" = 9 ] && ! grep -q "loud\|77777" "$LC/changes27" || { cat "$LC/changes27"; return 1; }
   # Who else can write the file decides who may do what.
   chmod 644 "$OWN"
   launch rights27 "$D1"
@@ -1259,12 +1277,12 @@ c27() {
   cat "$LOUT"
   [ "$LCODE" = 1 ] && grep -q "chmod 600" "$LOUT" || return 1
   chmod 600 "$OWN"
-  sed -i.bak '3,9s/^/# /' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
+  sed -i.bak '3,11s/^/# /' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
   "$LN" --data-dir "$D1" changes || return 1
   run_ready corrected27 "$D1"
 }
 if c27; then
-  pass 27 "7 lines named at once, nothing set, no logosd; with # before them the node starts; 0644 is refused"
+  pass 27 "9 lines named at once and no value, nothing set, no logosd; with # before them the node starts; 0644 is refused"
 else
   fail 27 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi
@@ -1272,8 +1290,24 @@ leftover
 
 # --- 28. An upgrade with a node that still runs --------------------------------
 step "check 28: upgrade checks the file, and the deny rules of the node, before it stops the node"
+cbor_rule() { # a rule as logosctl's JSON has it, in CBOR
+  perl -MJSON::PP -e '
+    sub head { my ($m, $n) = @_; $n < 24 ? chr($m << 5 | $n) : $n < 256 ? chr($m << 5 | 24) . chr($n) : chr($m << 5 | 25) . pack("n", $n) }
+    sub text { head(3, length $_[0]) . $_[0] }
+    sub enc {
+      my ($v, $k) = @_;
+      return head(5, scalar keys %$v) . join("", map { text($_) . enc($v->{$_}, $_) } sort { text($a) cmp text($b) } keys %$v) if ref $v eq "HASH";
+      return head(4, scalar @$v) . join("", map { enc($_, $k) } @$v) if ref $v eq "ARRAY";
+      $k eq "schema_root" ? head(2, length($v) / 2) . pack("H*", $v) : text($v);
+    }
+    print enc(decode_json(join("", <STDIN>)), "")'
+}
+deny28() { # PROVIDER: the rule that refuses storage's contract there, as JSON
+  cp "$DC1" "$LC/scratch28.cbor" && lj "$D1" policy add-rule --file "$LC/scratch28.cbor" --kind deny --subject-instance lcn_call \
+    --contract "$(jq -r .fingerprint.storage_primary_root "$D1/lcn-node.json")" --action call --provider "$1" 2>/dev/null | jq -c .result.rule
+}
 c28() {
-  local lpid
+  local lpid rules28 go28
   own_lines "$DENY --contract storage_module --method upload_fil"
   sed -i.bak 's/^policy/# &/' "$OWN" && rm "$OWN.bak" && chmod 600 "$OWN"
   launch runs28 "$D1"
@@ -1286,17 +1320,27 @@ c28() {
   cat "$LOUT"
   [ "$LCODE" = 1 ] && grep -q "own-changes, line 2: " "$LOUT" && grep -q "The node still runs" "$LOUT" &&
     alive "$lpid" && all_ready "$D1" || return 1
-  # A deny rule that no line can say, since it names an instance that is not there.
+  # Two deny rules that no line can say, since each names an instance that is not there. The second
+  # has another scope, which a line can say. Beside them two rules that have to stay.
   own_lines
-  lj "$D1" policy add-rule --kind deny --subject-instance nobody --contract runtime-control --action call >/dev/null 2>&1 || return 1
+  jq -cn --argjson a "$(deny28 nowhere)" --argjson b "$(deny28 storage)" '$a | .scopes += $b.scopes' | cbor_rule >"$LC/two28.cbor"
+  lj "$D1" policy add-rule --kind deny --subject-instance nobody --contract runtime-control --action call >/dev/null 2>&1 &&
+    lj "$D1" policy add-rule "@$LC/two28.cbor" >/dev/null 2>&1 && own_rules 2>/dev/null || return 1
+  rules28=$(rules_in "$DC1")
   launch unsaid28 "$D1" upgrade
   await_exit 120
   cat "$LOUT"
   [ "$LCODE" = 1 ] && grep -q "cannot be written into config/own-changes" "$LOUT" && alive "$lpid" || return 1
-  # The command that the message has takes the rule away.
-  sed -n 's/^  lcn-node \(--data-dir .* ctl policy remove-rule .*\)$/\1/p' "$LOUT" | head -1 >"$LC/remove28"
-  # shellcheck disable=SC2046
-  "$LN" $(cat "$LC/remove28") || return 1
+  # The commands that the message has take these rules away, in their order, and no other.
+  sed -n 's/^  lcn-node \(--data-dir .* ctl policy remove-rule .*\)$/\1/p' "$LOUT" >"$LC/remove28"
+  [ "$(wc -l <"$LC/remove28")" -eq 2 ] && grep -q "in this order" "$LOUT" &&
+    grep -A1 "takes this away too" "$LOUT" | grep -q "^  policy add-rule .*--contract storage_module .*--provider-instance storage" || return 1
+  while read -r go28; do
+    # shellcheck disable=SC2086
+    "$LN" $go28 </dev/null || return 1
+  done <"$LC/remove28"
+  lj "$D1" policy show --file "$DC1" >"$LC/policy28"
+  [ "$(rules_in "$DC1")" = $((rules28 - 2)) ] && ! grep -q "nobody\|nowhere" "$LC/policy28" || return 1
   launch goes28 "$D1" upgrade
   await_exit 180
   cat "$LOUT"
@@ -1312,7 +1356,7 @@ leftover
 # --- 29. A deny rule that hides the node from lcn-node -------------------------
 step "check 29: a line that keeps lcn-node from seeing that the node is ready"
 c29() {
-  local t29=$SECONDS
+  local t29=$SECONDS m
   own_lines "$DENY --contract delivery_module --method node_state"
   launch hidden29 "$D1"
   await_exit 200
@@ -1321,11 +1365,41 @@ c29() {
   echo "  the run took $t29 s"
   [ "$LCODE" = 1 ] && grep -q "node_state of delivery_module to lcn_call" "$LOUT" &&
     [ "$(grep -c "line 2: .*--method node_state" "$LOUT")" = 2 ] && [ "$t29" -lt 150 ] && no_hosts || return 1
+  # The same for what lcn-node asks as logosctl.
+  for m in "list_modules status" "get_readiness module status"; do
+    own_lines "policy add-rule --kind deny --subject-instance logosctl --scope runtime-control --method ${m%% *}"
+    t29=$SECONDS
+    launch hidden29 "$D1"
+    await_exit 200
+    t29=$((SECONDS - t29))
+    grep -A3 "NOT_AUTHORISED" "$LOUT"
+    echo "  the run took $t29 s"
+    [ "$LCODE" = 1 ] && grep -q "logosd refuses ${m#* } to logosctl" "$LOUT" &&
+      grep -q "^  line 2: .*--method ${m%% *}" "$LOUT" && [ "$t29" -lt 60 ] && no_hosts || return 1
+  done
+  # Without a deny rule of the operator's a refusal has another cause, and lcn-node waits.
+  own_lines "daemon config module-config blockchain --set log.level=warn"
+  cat >"$LC/logosctl-refuses" <<END
+#!$(command -v bash)
+case " \$* " in
+*" module "*) ;;
+*" status "*)
+  echo x >>"$LC/refused29"
+  if [ "\$(wc -l <"$LC/refused29")" -le 15 ]; then
+    echo '{"code":"NOT_AUTHORISED","message":"refused by the test"}'
+    exit 1
+  fi ;;
+esac
+exec "$P_LOGOSCTL" "\$@"
+END
+  chmod +x "$LC/logosctl-refuses"
+  launch_inner waits29 "$D1" "LCN_NODE_LOGOSCTL=$LC/logosctl-refuses"
+  ready && stop_run && [ "$LCODE" = 0 ] && [ "$(wc -l <"$LC/refused29")" -gt 15 ] || return 1
   own_lines
   run_ready seen29 "$D1"
 }
 if c29; then
-  pass 29 "it stops soon and names the line; without the line the node is ready"
+  pass 29 "it stops soon and names the line, also for status and module status; without a deny line it waits"
 else
   fail 29 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi

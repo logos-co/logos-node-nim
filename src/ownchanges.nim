@@ -110,6 +110,8 @@ type
     present*: string ## `base`, or its present generation `base_gN`
 
   NodeNames* = object ## What a line can name, in one build and one node.
+    unread*: seq[string]
+      ## the modules whose package is gone: their contracts are another build's
     instances*: seq[NamedInstance]
     contracts*: seq[ModuleContract]
       ## the versions of one module follow each other, the current one first
@@ -601,7 +603,8 @@ proc rule(names: NodeNames, line: Line, m: var Meaning) =
   if m.kind == "deny" and its[0].name == DeliveryModule:
     m.deliveryState =
       subjectHas(opts, flags, config.CliInstance, CliModule) and
-      (methods.len == 0 or methods.anyIt(it.endsWith("node_state"))) and actions.len > 0
+      (methods.len == 0 or methods.anyIt(it.endsWith("node_state"))) and
+      actions.anyIt(it in ["call", "establish-route"])
   let given = DeclOptions.filterIt(it in opts)
   var without: seq[string]
   for i, c in its:
@@ -647,7 +650,7 @@ proc setting(names: NodeNames, line: Line, m: var Meaning) =
     m.faults.add("say which instance the setting is for")
     return
   if line.words.len > 4:
-    m.faults.add("a file has no place in a line: " & line.words[4])
+    m.faults.add("a file or a further word has no place in a line")
     return
   var its = line.words[3]
   let i = names.instances.findIt(generation(it.base, its) > 0)
@@ -661,12 +664,12 @@ proc setting(names: NodeNames, line: Line, m: var Meaning) =
       m.renamed.add((its, now.get))
     its = now.get
   for name in line.givenNames:
-    if name notin ["set", "patch-json", "unset"]:
+    if name notin ["set", "patch-json"]:
       m.faults.add(
         "--" & (if name == "value-json": "json" else: name) &
           " has no place in this file: a setting is --set KEY=VALUE or --patch-json JSON"
       )
-  for x in line.opts.getOrDefault("unset") & line.opts.getOrDefault("set"):
+  for x in line.opts.getOrDefault("set"):
     m.keys.add(x.split('=')[0])
   for x in line.opts.getOrDefault("patch-json"):
     try:
@@ -678,12 +681,15 @@ proc setting(names: NodeNames, line: Line, m: var Meaning) =
   if m.faults.len == 0:
     m.commands.add(argsOf(line.words[0 .. 2] & @[its], line.opts, line.flags))
 
+const
+  SettingOptions = ["--set", "--patch-json"] ## those that a line of the file takes
+  OnlyThese =
+    "this file takes \"" & AddRule & "\" and \"" & ModuleConfig & "\", nothing else"
+
 proc meaningOf*(line: Line, names: NodeNames): Meaning =
   ## What a command gives in this build and node, or what is wrong with it.
   if line.path notin [AddRule, ModuleConfig]:
-    result.faults.add(
-      "this file takes \"" & AddRule & "\" and \"" & ModuleConfig & "\", nothing else"
-    )
+    result.faults.add(OnlyThese)
     return
   for name in line.opts.keys.toSeq & line.flags.toSeq:
     if name in GlobalOptions or name in NotInTheFile:
@@ -695,6 +701,60 @@ proc meaningOf*(line: Line, names: NodeNames): Meaning =
   else:
     names.setting(line, result)
 
+func isRule(words: openArray[string]): bool =
+  words.len >= 2 and words[0 .. 1].join(" ") == AddRule
+
+func isSetting(words: openArray[string]): bool =
+  words.len >= 3 and words[0 .. 2].join(" ") == ModuleConfig
+
+func optionOf(word: string): (string, int) =
+  ## An option's name, and where a value that is attached to it begins; 0: none is.
+  let stop = word.find({'=', ':'})
+  if stop < 0:
+    (word, 0)
+  else:
+    (word[0 ..< stop], stop + 1)
+
+func plain(word: string): bool =
+  ## It can be the name of an instance.
+  word[0] != '-' and word.allCharsInSet(Letters + Digits + {'_', '-', '.'})
+
+func wordFault(words: openArray[string]): Opt[string] =
+  ## What is wrong with the words of a line that is no rule. Said here since
+  ## `logosctl`'s parser repeats the word that it does not read, and a word of a
+  ## setting can be part of a value, which can be secret.
+  if not words.isSetting:
+    return Opt.some(OnlyThese)
+  if words.len < 4 or not words[3].plain:
+    return Opt.some(
+      "say which instance the setting is for, right after \"" & ModuleConfig & "\""
+    )
+  var i = 4
+  while i < words.len:
+    let (name, start) = optionOf(words[i])
+    if words[i][0] == '@':
+      return Opt.some("a file has no place in a line")
+    if not words[i].startsWith("--"):
+      return Opt.some(
+        "a word there belongs to no option. Words are split at blanks, so a value has " &
+          "none: write JSON without blanks between its parts, and \\u0020 for a blank " &
+          "in a text, as in --set some.key=\"two\\u0020words\""
+      )
+    if name notin SettingOptions:
+      let known = name.substr(2) in optionNames()
+      return Opt.some(
+        (if known: name & " has no place in this file" else: "an option is unknown") &
+          ": a setting is --set KEY=VALUE or --patch-json JSON"
+      )
+    if start == 0:
+      inc i
+      if i == words.len or words[i].startsWith("--"):
+        return Opt.some(name & " has no value")
+    let value = words[i].substr(start)
+    if name == "--set" and value.find('=') < 1:
+      return Opt.some("--set takes KEY=VALUE")
+    inc i
+
 proc meaningOf*(text: string, names: NodeNames): Meaning =
   ## The same of a line of the file.
   let words = text.splitWhitespace
@@ -704,29 +764,75 @@ proc meaningOf*(text: string, names: NodeNames): Meaning =
         "quotes are not read here: words are split at blanks. Leave them out"
       )
       return
+  if not words.isRule:
+    let fault = wordFault(words)
+    if fault.isSome:
+      result.faults.add(fault.get)
+      return
   let line = parseLine(words).valueOr:
     result.faults.add(error)
     return
   meaningOf(line, names)
 
-proc said*(text: string): string =
-  ## A line as it may be shown: without a setting's values, which can be secret.
+func said*(text: string): string =
+  ## A line as it may be shown. A setting's values can be secret, and a line that is
+  ## at fault has them anywhere: of all that is no rule only the command, the instance,
+  ## the names of options and the keys of `--set` are shown.
   let words = text.splitWhitespace
-  if words.len == 0 or not words.join(" ").startsWith(ModuleConfig):
+  if words.isRule:
     return text
-  var hide = false
+  let command = ModuleConfig.splitWhitespace
+  var shown: seq[string]
+  var key = false ## the word before was `--set`
   for i, w in words:
-    var shown = w
-    if hide or w.startsWith("--set=") or w.startsWith("--set:"):
-      let start = (if hide: 0 else: 6)
-      let eq = w.find('=', start)
-      shown = (if eq < 0: w[0 ..< start] else: w[0 .. eq]) & "…"
-      if hide and words[i - 1] == "--patch-json":
-        shown = "…"
-    elif w.startsWith("--patch-json=") or w.startsWith("--patch-json:"):
-      shown = "--patch-json=…"
-    hide = not hide and w in ["--set", "--patch-json"]
-    result.add((if i > 0: " " else: "") & shown)
+    let (name, start) = optionOf(w)
+    var its = "…"
+    if i < command.len and w == command[i] or
+        i == command.len and words.isSetting and w.plain:
+      its = w
+    elif not key and name.startsWith("--") and name.substr(2) in optionNames():
+      its = name
+      if start > 0:
+        let eq = (if name == "--set": w.find('=', start) else: -1)
+        its = (if eq > start: w[0 .. eq] else: w[0 ..< start]) & "…"
+    elif key and w.find('=') > 0:
+      its = w[0 .. w.find('=')] & "…"
+    key = not key and w == "--set"
+    if its != "…" or shown.len == 0 or not shown[^1].endsWith("…"):
+      shown.add(its)
+  shown.join(" ")
+
+proc hushed*(message, text: string): string =
+  ## `logosctl`'s message about a line, without the values of a setting.
+  result = message
+  let line = parseLine(text.splitWhitespace).valueOr:
+    return
+  if line.path != ModuleConfig:
+    return
+  var values: seq[string]
+  proc scalars(j: JsonNode) =
+    case j.kind
+    of JObject:
+      for x in j.fields.values:
+        scalars(x)
+    of JArray:
+      for x in j.elems:
+        scalars(x)
+    of JString:
+      values.add(j.str)
+    else:
+      values.add($j)
+
+  let sets = line.opts.getOrDefault("set").mapIt(it.substr(it.find('=') + 1))
+  for x in sets & line.opts.getOrDefault("patch-json"):
+    values.add(x)
+    try:
+      scalars(parseJson(x))
+    except CatchableError:
+      discard
+  # A short one says little, and it can be part of any word.
+  for x in values.filterIt(it.len > 3).sortedByIt(-it.len):
+    result = result.replace(x, "…")
 
 proc movedTo*(m: Meaning, before, now: NodeNames): Opt[string] =
   ## Where an allow or an issue rule means another version of a contract in `now`
@@ -734,6 +840,11 @@ proc movedTo*(m: Meaning, before, now: NodeNames): Opt[string] =
   if m.current.len == 0:
     return
   let (old, new) = (before.versions(m.current), now.versions(m.current))
+  if new.len > 0 and m.current in before.unread:
+    return Opt.some(
+      "it allows " & new[0].called & ". Whether it allowed another version before is " &
+        "not known: the package that the node ran cannot be read any more"
+    )
   if old.len == 0 or new.len == 0 or old[0].names.root == new[0].names.root:
     return
   Opt.some(
@@ -949,6 +1060,8 @@ proc checkPlace(dir: string): Result[void, string] =
   var st: Stat
   if lstat(cstring(dir), st) != 0:
     return err(dir & ": " & $strerror(errno))
+  if S_ISLNK(st.st_mode):
+    return err(dir & " is a symbolic link: it has to be a directory of yours")
   if not S_ISDIR(st.st_mode):
     return err(dir & " is not a directory")
   if st.st_uid != geteuid() or (st.st_mode.int and 0o022) != 0:
@@ -991,7 +1104,9 @@ proc readOwn*(path: string): Result[Opt[string], string] =
     if text.len > MaxOwnBytes:
       return err(path & " is larger than " & $MaxOwnBytes & " bytes")
   for i, c in text:
-    if c < ' ' and c notin {'\t', '\r', '\n'}:
+    # The second kind is U+0080 to U+009F, which some terminals act on.
+    if c < ' ' and c notin {'\t', '\r', '\n'} or c == '\x7f' or
+        c == '\xc2' and i < text.high and text[i + 1] in {'\x80' .. '\x9f'}:
       return err(
         path & ": line " & $(text[0 .. i].count('\n') + 1) & " holds a control character"
       )
