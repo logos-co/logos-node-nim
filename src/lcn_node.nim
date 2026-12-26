@@ -2077,13 +2077,14 @@ proc cmdUpgrade(o: Opts) =
       else:
         say("  the configuration before this upgrade is kept in logs/" & keptName)
       setBytes = n.setConfig(candCfg.bytes)
-      n.writeDiag()
-    # An upgrade that ended after its last set and before it wrote the marker: the
-    # session holds this build's configuration, and the marker names the build and
-    # the instances from before. This build then refuses the directory.
+    # The session holds this build's configuration, and the marker can name another
+    # build or other instances all the same: for one, an upgrade that ended after its
+    # last set wrote neither the marker nor the readable copy. A start then refuses
+    # the directory.
     let stale =
       m["fingerprint"] != fingerprint(candCfg) or saved.instances != candCfg.instances
     if differs or stale:
+      n.writeDiag()
       writeAtomically(
         n.dir / JsonMarker,
         pretty(
@@ -2099,8 +2100,8 @@ proc cmdUpgrade(o: Opts) =
       say("lcn-node upgrade: updated non-retained configuration/paths in place")
     elif stale:
       say(
-        "lcn-node upgrade: " & JsonMarker & " still named the build from before (an upgrade " &
-          "ended before it wrote it); it names this build now"
+        "lcn-node upgrade: " & JsonMarker & " named another build or other instances than " &
+          "the configuration that the session holds; it names this build now"
       )
     quit(0)
 

@@ -1219,6 +1219,9 @@ leftover
 
 # --- 25. An upgrade that ends just before it writes lcn-node.json --------------
 step "check 25: an upgrade ended between its last set and lcn-node.json"
+diag_names() { # the blockchain instances that the readable copy names
+  grep -o '"blockchain_g[0-9]*"' "$D1/config/daemon-config.diag" | tr -d '"' | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
 c25() {
   local bc=LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-third
   cp -R "$LC/bc-changed" "$LC/bc-third"
@@ -1239,9 +1242,11 @@ END
   cat "$LOUT"
   [ "$LCODE" = 137 ] && grep -q "blockchain_g4 -> blockchain_g5 (state_transfers mode=move)" "$LOUT" &&
     ! grep -q "upgrade: complete" "$LOUT" && no_hosts || return 1
-  # The state and the configuration are the new build's, lcn-node.json is not.
+  # The state and the configuration are the new build's; lcn-node.json and the
+  # readable copy are not.
   [ -f "$D1/session/state/modules/blockchain_g5/upgrade_canary.txt" ] &&
-    [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] || return 1
+    [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] &&
+    [ "$(diag_names)" = "blockchain_g4" ] || return 1
   launch_inner refused25 "$D1" "$bc"
   await_exit 120
   [ "$LCODE" = 1 ] && grep -q "this build is not the one that made" "$LOUT" || return 1
@@ -1250,8 +1255,9 @@ END
   await_exit 120
   cat "$LOUT"
   [ "$LCODE" = 0 ] && grep -q "all 7 modules match this build" "$LOUT" &&
-    grep -q "lcn-node.json still named the build from before" "$LOUT" &&
-    [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g5" ] || return 1
+    grep -q "lcn-node.json named another build or other instances" "$LOUT" &&
+    [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g5" ] &&
+    [ "$(diag_names)" = "blockchain_g5" ] || { echo "  the readable copy names: $(diag_names)"; return 1; }
   launch_inner after25 "$D1" "$bc"
   ready 400 || return 1
   ! grep -q "by hand\|set again" "$LOUT" && devnet_keys "$D1" || return 1
