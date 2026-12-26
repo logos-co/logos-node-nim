@@ -191,6 +191,15 @@ def main():
         )
         with open(path, "rb") as f:
             want(f.read() == b"", f"{c['call']} with {c['with']} has written the file")
+    # Without installed packages an option for them has one fault, also with a list.
+    write("policy add-rule --kind deny --action call --subject-package a.one,b.two\n")
+    code, its = read(table={**cases["table"], "modules": []})
+    faults = its["lines"][0]["faults"] if code == 0 else []
+    want(
+        [(x["class"], x["what"]) for x in faults] == [("unknown", "a.one,b.two")]
+        and "matches nothing" in faults[0]["text"],
+        f"a list of packages without any: {code}, {its}",
+    )
     many = {**cases["table"], "contracts": cases["table"]["contracts"][:1] * 257}
     code, its = read(table=many)
     want(code == 2 and "more than 256" in its["error"], f"many contracts: {code}, {its}")

@@ -4,7 +4,7 @@
 #   import "${lcn-node}/nix/own-rules-reader.nix" { inherit system logosd-nim; }
 #
 # It is built against the logosd that the caller locks: `ownrules.nim` ends the build when that logosd's
-# `logosctl` has an option of a rule that it does not know. `passthru.check` runs its cases.
+# `logosctl` has an option or a flag of a rule that it does not know. `passthru.check` runs its cases.
 {
   system,
   # logosd's flake. Its inputs have the SDK's tools, and the common, SDK and core that it is built with.

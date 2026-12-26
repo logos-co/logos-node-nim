@@ -197,6 +197,12 @@ refused(
 )
 refused(Deny & "--contract storage_module --provider lcn_call", "does not provide")
 refused(Deny & "--contract storage_module --provider-package x", "matches nothing")
+for (option, list) in {
+  "provider-package": "a.one,b.two",
+  "subject-signer": "ab".repeat(48) & "," & "cd".repeat(48),
+}:
+  let m = meaningOf(Deny & "--contract storage_module --" & option & " " & list, names)
+  want(m.faults.len == 1, "one fault for a list: " & m.faults.join("; "))
 refused(
   "policy add-rule --kind deny --subject-signer " & "00".repeat(32) &
     " --action call --contract storage_module",

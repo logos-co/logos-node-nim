@@ -14,8 +14,8 @@ own-rules-reader = import "${lcn-node}/nix/own-rules-reader.nix" { inherit syste
 ```
 
 - `lcn-node` can be an input with `flake = false`: the file needs nothing else of this repository.
-- It is built against the logosd that the caller locks. When that logosd's `logosctl` has an option of a rule that
-  the reader does not know, **the build ends**: the option has to be put into a list in `src/ownrules.nim` first.
+- It is built against the logosd that the caller locks. When that logosd's `logosctl` has an option or a flag of a rule
+  that the reader does not know, **the build ends**: it has to be put into a list in `src/ownrules.nim` first.
 - `own-rules-reader.check` runs the cases of `tests/own_rules_cases.json` (`tests/own_rules_check.py`).
 - Systems: Linux and macOS. The source also compiles for Windows, but the check of who can change the file is not
   built there yet: `read` and `add` refuse and say so. `lines` and `contracts` need no such check.
@@ -75,7 +75,8 @@ In: `form`, `caller`, `file` (an absolute path), `add`, `table`, `settings`.
 
 - `add`: what the caller is about to `add`, read as if it stood in the file; else `null`. Where there is no file
   yet, `number` counts without the first text that `add` puts before it.
-- `settings`: whether the file takes `daemon config module-config` too.
+- `settings`: whether the file takes `daemon config module-config` too. `commands` then has values, which can be
+  secret: see "What is never shown" before you turn it on.
 
 Out: `form`, `digest` (SHA-256 of the file, `null` when there is none), and `lines`:
 
@@ -138,5 +139,10 @@ is `form`. Whether logosd takes the rule is not checked here (`logosctl daemon c
 
 ## What is never shown
 
-Neither on stdout nor on stderr: a value from a line that is not a rule alone (with `settings`, `commands` has it, since that
-is what `logosctl` gets); the text of a file that fails its checks; a word that nothing reads, which is named by its place.
+Neither on stdout nor on stderr: a value from a line that is not a rule alone; the text of a file that fails its checks;
+a word that nothing reads, which is named by its place.
+
+**One exception: with `settings`, the `commands` of a settings line have its value.** Do not run such a command: each user
+of the machine can read the arguments of a program that runs. `lcn-node` sets the value on a copy of the configuration
+that is its own (0600), with logosd's function `encodeInlineModuleConfig`, and has `logosctl daemon config check @FILE`
+check the whole. A caller that cannot do the same leaves `settings` false.

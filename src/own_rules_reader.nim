@@ -69,8 +69,7 @@ proc text(a: At): string =
 proc word(a: At): string =
   ## A name that a line can have as a part of an option's value.
   result = a.text
-  if result.len == 0 or result[0] in {'-', '@'} or
-      result.contains(Whitespace + {',', ':', '=', '\0' .. '\x1f', '\x7f'}):
+  if not result.isWord or result[0] in {'-', '@'} or result.contains({',', ':', '='}):
     a.wrong("is no name that a line can hold")
 
 proc textOrNone(a: At): Opt[string] =
@@ -114,6 +113,9 @@ proc roots(a: At): Table[string, seq[byte]] =
   if a.j.kind != JObject:
     a.wrong("is no object")
   for name in a.j.keys:
+    # A line has several names in one option, parted by commas.
+    if not name.isWord or name[0] == '-' or ',' in name:
+      a.wrong("has a name that a line cannot hold")
     let its = a[name]
     # Empty: two documents declare the name.
     result[name] =

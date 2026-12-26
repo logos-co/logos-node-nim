@@ -45,7 +45,8 @@ const
 
 # Options of a rule, by what their value names. A new option of `logosctl` must be put
 # in one of these, or the build ends here: one that names an instance and passes as
-# typed would mean nothing after an upgrade.
+# typed would mean nothing after an upgrade. A new flag too: it can change what a rule
+# is for, as `--include-extends` does.
 const
   InstanceOptions =
     ["subject-instance", "recipient-instance", "target-instance", "provider-instance"]
@@ -72,6 +73,11 @@ const
   ]
   ApartOptions = ["contract", "provider"] ## each has its own reading
   NotInTheFile = ["file", "merge-into-existing"]
+  KnownFlags = [
+    "subject-any", "subject-admission", "recipient-any", "recipient-self", "target-any",
+    "inspect-grants", "inspect-audit", "inspect-policy-changes", "include-extends",
+    "admission", "host-ambient",
+  ]
 
 static:
   for rows in [@RuleRows, @ScopeRows]:
@@ -81,6 +87,8 @@ static:
           x in SignerOptions or x == GroupOption or x in ElsewhereOptions or
           x in DeclOptions or x in FileOptions or x in TypedLists or x in TypedOptions or
           x in ApartOptions, "ownrules.nim does not know logosctl's --" & x
+      for x in r.flags:
+        doAssert x in KnownFlags, "ownrules.nim does not know logosctl's flag --" & x
 
 # What the names mean ---------------------------------------------------------------------
 
@@ -327,6 +335,18 @@ proc ownLines*(text, takenMark: string): seq[OwnLine] =
       continue
     result.add(OwnLine(number: i + 1, text: line, taken: taken))
 
+func controlLine*(text: string): int =
+  ## The first line that holds a control character; 0: none does.
+  for i, c in text:
+    # The second kind is U+0080 to U+009F, which some terminals act on.
+    if c < ' ' and c notin {'\t', '\r', '\n'} or c == '\x7f' or
+        c == '\xc2' and i < text.high and text[i + 1] in {'\x80' .. '\x9f'}:
+      return text[0 .. i].count('\n') + 1
+
+func isWord*(text: string): bool =
+  ## Whether a line can hold it as one word.
+  text.len > 0 and not text.contains(Whitespace) and text.controlLine == 0
+
 func parts(values: seq[string]): seq[string] =
   ## The values of an option that takes `a,b` and may be repeated.
   for v in values:
@@ -455,6 +475,8 @@ proc namedIn(names: NodeNames, opts: Table[string, seq[string]]): seq[Named] =
 proc checkTogether(names: NodeNames, opts: Table[string, seq[string]], m: var Meaning) =
   ## The parts of a selector have to match one package together: the module of one with
   ## the key of another names nobody.
+  if names.packaged.len == 0:
+    return # `rule` has said that such an option matches nothing.
   for at in Selectors:
     let modules = opts.getOrDefault(at & "-module").parts
     let packages = opts.getOrDefault(at & "-package").parts
@@ -1408,7 +1430,7 @@ proc lineOf*(
     )
   else:
     return err("a rule of the kind " & kind)
-  if words.anyIt(it.len == 0 or it.contains(Whitespace)):
+  if not words.allIt(it.isWord):
     return err("a word that a line cannot hold")
   line.text = words.join(" ")
   ok(line)
@@ -1420,14 +1442,6 @@ proc inVersion*(line: RuleLine, contract: string): string =
   words.join(" ")
 
 # The file --------------------------------------------------------------------------------
-
-func controlLine*(text: string): int =
-  ## The first line that holds a control character; 0: none does.
-  for i, c in text:
-    # The second kind is U+0080 to U+009F, which some terminals act on.
-    if c < ' ' and c notin {'\t', '\r', '\n'} or c == '\x7f' or
-        c == '\xc2' and i < text.high and text[i + 1] in {'\x80' .. '\x9f'}:
-      return text[0 .. i].count('\n') + 1
 
 when defined(posix):
   var O_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
