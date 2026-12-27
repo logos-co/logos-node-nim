@@ -1532,6 +1532,24 @@ END
   # filter: "blend=warn"
   [ "$(own_count)" = 5 ] && in_force blockchain "$INTERVAL" "$TRACE" 66696c7465726a626c656e643d7761726e ||
     { cat "$LOUT"; own_text; return 1; }
+  # A new line that gives the module what it was given before: the node keeps its own, and
+  # that is said once, before the start too.
+  stage --set log.level=debug && stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
+  echo "daemon config module-config blockchain --set log.level=trace" >>"$OWN"
+  launch_inner asks30 "$D1" "$b" changes
+  await_exit 120
+  [ "$LCODE" = 0 ] && grep -q "without effect: blockchain, log.level\. " "$LOUT" || { cat "$LOUT"; return 1; }
+  launch_inner unheard30 "$D1" "$b"
+  ready || { cat "$LOUT"; return 1; }
+  grep -q "without effect: blockchain, log.level\. .* ctl config stage blockchain --set log.level=…\. " "$LOUT" && [ "$(own_count)" = 6 ] &&
+    in_force blockchain "$INTERVAL" "$DEBUG" || { cat "$LOUT"; own_text; return 1; }
+  stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
+  launch_inner once30 "$D1" "$b"
+  ready && ! grep -q "without effect" "$LOUT" && in_force blockchain "$DEBUG" || { cat "$LOUT"; return 1; }
+  # What the message says takes it back.
+  stage --set log.level=trace && stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
+  launch_inner back30 "$D1" "$b"
+  ready && in_force blockchain "$INTERVAL" "$TRACE" || { cat "$LOUT"; return 1; }
   stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
   # Without the lines the build's values are back.
   own_lines
@@ -1539,7 +1557,7 @@ END
   ready && ! in_force blockchain "$INTERVAL" >/dev/null && stop_run && [ "$LCODE" = 0 ] && no_hosts
 }
 if c30; then
-  pass 30 "it holds over a new path, an ended start and a second change; the later of file and node holds; a blind reader sets nothing"
+  pass 30 "it holds over a new path, an ended start and a second change; the later of file and node holds, and a line without effect is named; a blind reader sets nothing"
 else
   fail 30 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi
@@ -1583,14 +1601,26 @@ c31() {
     "$LN" $(sed -n 's/.*runs: lcn-node \(--data-dir .* --host-ambient\)$/\1/p' "$LOUT") >/dev/null 2>&1 && break
     sleep 1
   done
-  lj "$D1" module start blockchain_module --instance blockchain >/dev/null
+  grep -q "^lcn-node waits 300 s for the modules" "$LOUT" || { cat "$LOUT"; return 1; }
+  # shellcheck disable=SC2046
+  "$LN" $(sed -n 's/^Then start it: lcn-node //p' "$LOUT") >/dev/null || { cat "$LOUT"; return 1; }
   ready 400 || { cat "$LOUT"; return 1; }
   stop_run && [ "$LCODE" = 0 ] && no_hosts || return 1
   own_lines
-  run_ready quiet31 "$D1" && ! grep -q "has not the permission" "$LOUT"
+  run_ready quiet31 "$D1" && ! grep -q "has not the permission" "$LOUT" || return 1
+  # logosd moves no state without the lock files of the hosts. The configuration from
+  # before is set again, and a start makes them, as the message says.
+  held=$(cksum <"$DC1")
+  rm "$D1"/session/work/hosts/*.lock || return 1
+  launch_inner nolock31 "$D1" "$bc" upgrade
+  await_exit 400
+  cat "$LOUT"
+  [ "$LCODE" = 1 ] && grep -q "nothing was moved, .* a lock file that is gone" "$LOUT" &&
+    [ "$(cksum <"$DC1")" = "$held" ] && [ -d "$D1/session/state/modules/blockchain" ] && no_hosts || return 1
+  run_ready locks31 "$D1" && ls "$D1"/session/work/hosts/*.lock
 }
 if c31; then
-  pass 31 "refused before and after the stop, nothing moved; the build from before names it, and is ready with the permission given back"
+  pass 31 "refused before and after the stop, nothing moved; the build from before names it, and is ready with the permission given back; without the lock files nothing is moved"
 else
   fail 31 "exit ${LCODE:-?}: $(tail -5 "$LOUT")"
 fi

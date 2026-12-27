@@ -179,7 +179,7 @@ proc lineFor(
 
     if not path.all(plain):
       # No schema has such a name [SPEC INTERFACE §1.3].
-      return err(path.shown & ": a key is lowercase letters, digits and _")
+      return err(path.shown & ": a key after --set is letters, digits, _ and -")
     let v = value.at(path)
     if v.isNone:
       unset.add("--unset " & path.join("."))
@@ -234,6 +234,23 @@ proc settingApplied*(
     line.opts.getOrDefault("unset"),
   )
 
+proc unheard*(x: Live): seq[Path] =
+  ## `x.next` is what the instance was given before, so the Runtime keeps what was set on
+  ## the node. The keys of it that lines of the file have named, or no longer name, since
+  ## then: the person can take the file's word for the later one.
+  let (value, next) = (decodeCbor(x.value), decodeCbor(x.next))
+  if value.isOk and next.isOk:
+    for path in differing(next.get, value.get):
+      if x.now.filterIt(it.path.touches(path)) !=
+          x.before.filterIt(it.path.touches(path)):
+        result.add(path)
+
+proc wayOut(name: string): string =
+  ## A line of the file decides its keys, so nothing has to be carried for them.
+  "\nWrite the values that you want for them as a line into config/" & OwnChangesName &
+    ": " & ModuleConfig & " " & name &
+    " --set KEY=VALUE, or --patch-json for what --set cannot say"
+
 proc carried*(x: Live): Carried =
   ## What of `x.value` the next configuration would take away, as a line. The line
   ## stands after the file's own, so it holds.
@@ -256,7 +273,9 @@ proc carried*(x: Live): Carried =
     if open.len > 0:
       result.fault =
         x.name & " holds other values than this build gives it, and lcn-node cannot " &
-        "tell which of them were set on the running node: " & open.shown
+        "tell which of them were set on the running node: " & open.shown & wayOut(
+          x.name
+        )
     else:
       result.older = differ
     return
@@ -292,6 +311,7 @@ proc carried*(x: Live): Carried =
   ):
     result.fault =
       "what was set on the running node for " & x.name & " has no form as a line: " &
-      result.keys.shown & (if line.isErr: " (" & line.error & ")" else: "")
+      result.keys.shown & (if line.isErr: " (" & line.error & ")" else: "") &
+      wayOut(x.name)
     return
   result.line = line.get

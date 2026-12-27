@@ -778,12 +778,53 @@ block:
   want(above.older == @[@["deep"]], "a line for a key below: " & $above)
 
 block:
+  # The module is given what it was given before, so nothing on the node changes. Only a
+  # line that is new since then can be taken for the later word.
+  let same = settings(Set & "--set level=info")
+  want(unheard(live(info, warned, info)).len == 0, "no line, and one is named")
+  want(
+    unheard(live(info, warned, info, before = same, now = same)).len == 0,
+    "a line that was there already is named",
+  )
+  want(
+    unheard(live(info, warned, info, now = same)) == @[@["level"]],
+    "a new line without effect is not named",
+  )
+  want(
+    unheard(live(info, warned, info, before = same)) == @[@["level"]],
+    "a line that is gone, without effect, is not named",
+  )
+  want(
+    unheard(live(info, warned, info, now = settings(Set & "--set note=/old/path"))).len ==
+      0,
+    "a line for another key is named",
+  )
+
+block:
+  # The person set a map where the build gave none, and now the build gives one too: the
+  # person's keys stand beside the build's.
+  let its =
+    value(("level", cbor"info"), ("deep", inner(("c", inner(("d", cbor"mine"))))))
+  let next = value(("level", cbor"info"), ("deep", inner(("a", cbor"build"))))
+  let c = carried(live(value(("level", cbor"info")), its, next))
+  want(c.fault.len == 0 and c.keys == @[@["deep"]], "a map of both: " & $c)
+  want(
+    withLine(next, c.line) ==
+      value(
+        ("level", cbor"info"),
+        ("deep", inner(("a", cbor"build"), ("c", inner(("d", cbor"mine"))))),
+      ),
+    "a map of both: " & c.line,
+  )
+
+block:
   # What the configuration gave before is not known.
   var x = live(info, warned, other)
   x.base = Opt.none(seq[byte])
   let c = carried(x)
   want(
-    c.line.len == 0 and "level, note" in c.fault and "warn" notin c.fault,
+    c.line.len == 0 and "level, note" in c.fault and "warn" notin c.fault and
+      "own-changes: " & Set & "--set KEY=VALUE" in c.fault,
     "an unknown base: " & $c,
   )
   x.now = settings(Set & "--set level=error --set note=mine")
@@ -794,15 +835,24 @@ block:
   )
 
 block:
-  # What no line can say.
-  let c = carried(
-    live(
-      info,
-      value(("level", cbor"info"), ("names", cborMap((cbor(1'u64), cbor"x")))),
-      other,
-    )
+  # What no line can say. The message says to write a line for the key, and that helps.
+  let its = value(
+    ("level", cbor"info"),
+    ("names", cborMap((cbor(1'u64), cbor"x"))),
+    ("note", cbor"/old/path"),
   )
-  want(c.line.len == 0 and "names" in c.fault, "a key that is no text: " & $c)
+  let c = carried(live(info, its, other))
+  want(
+    c.line.len == 0 and "no form as a line: names" in c.fault and
+      "own-changes: " & Set & "--set KEY=VALUE, or --patch-json" in c.fault,
+    "a key that is no text: " & $c,
+  )
+  let line = Set & "--patch-json {\"names\":{\"a\":\"x\"}}"
+  let decided = carried(live(info, its, withLine(other, line), now = settings(line)))
+  want(
+    decided.fault.len == 0 and decided.line.len == 0 and decided.older == @[@["names"]],
+    "a line for a key that is no text: " & $decided,
+  )
 
 refused(Set & "--unset a=b", "--unset takes a key")
 refused(Set & "--unset [\"a\"]", "--unset takes a key")

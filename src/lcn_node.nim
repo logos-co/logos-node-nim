@@ -1084,6 +1084,10 @@ type
     controls: seq[int] ## the lines that no command could give the running node
     aborted: bool
 
+  Weakened = object
+    name: string ## the instance
+    module: string
+
   Own = object ## This build's configuration with the operator's own changes.
     bytes: seq[byte]
     file: Opt[string] ## config/own-changes as it was read; none: there is none
@@ -1101,8 +1105,10 @@ type
       ## what was set on the running node and is among `taken`, by instance
     older: seq[(string, seq[Path])]
       ## the same, where the file has had another line since
+    unheard: seq[(string, seq[Path])]
+      ## the same, where the file's new line changes nothing of what the module is given
     examined: bool ## an instance holds a value that was set on the running node
-    weak: seq[string] ## the instances without a permission that they cannot start without
+    weak: seq[Weakened] ## without a permission that they cannot start without
     unread: string ## why the running node's own values are not known
     faults: seq[string]
     inFile: bool ## a fault is in the file, not in what the running node has
@@ -1580,11 +1586,12 @@ type
     base: Opt[seq[byte]] ## what the configuration gave the instance before
     declaration: seq[byte] ## of its configuration
     lines: string ## the lines of config/own-changes that were applied then
+    stays: bool ## the instance is given what it was given before, so it keeps the value
 
   NodeValues = object
     values: seq[NodeValue]
     examined: bool ## an instance holds such a value, also one that it keeps
-    weak: seq[string]
+    weak: seq[Weakened]
     changed: seq[string]
       ## instances that get a new name and have other permissions than it gets
     unread: string
@@ -1600,7 +1607,10 @@ proc giveBack(n: Node, own: Own, name: string): string =
   result =
     "while the node runs: lcn-node" & n.dirArg & " ctl permissions set " & name &
     " --host-ambient"
-  if not own.lines.anyIt(SettingsMethod in it.text):
+  var allowed = false
+  for i, m in own.meanings:
+    allowed = allowed or (m.kind != "deny" and SettingsMethod in own.lines[i].text)
+  if not allowed:
     result.add(
       "\nThat needs this line in config/" & OwnChangesName & ", and a start with it: " &
         AddRule & " --subject-instance logosctl --scope runtime-control --method " &
@@ -1660,7 +1670,7 @@ proc comparePermissions(r: var NodeValues, m: LcnAppModule, name: string, its: J
   let want = (string(HostAmbient), hexOf(HostAmbientConstraints))
   let have = its.getElems.mapIt((it{"permission"}.getStr, it{"constraints"}.getStr))
   if want notin have:
-    r.weak.add(name)
+    r.weak.add(Weakened(name: name, module: m.module))
   if name != m.instance and have != @[want]:
     r.changed.add(name)
 
@@ -1737,12 +1747,19 @@ proc storedValues(
         record{"value_root"}.getStr == last:
       continue
     r.examined = true
-    # The Runtime takes a provided value when it is not the one that it took last.
-    if name == m.instance and last.len > 0 and x{"in_file", "value_root"}.getStr == last:
-      continue
     var its = NodeValue(entry: m, name: name)
+    # The Runtime takes a provided value when it is not the one that it took last.
+    its.stays =
+      name == m.instance and last.len > 0 and x{"in_file", "value_root"}.getStr == last
+    if its.stays:
+      its.lines = readOr(n.appliedPath, "")
+    let kept =
+      if its.stays:
+        newSeq[(string, string)]()
+      else:
+        n.keptConfigurations
     var seen: HashSet[seq[byte]]
-    for (path, lines) in n.keptConfigurations:
+    for (path, lines) in kept:
       let dc = configFrom(readOr(path, "")).valueOr:
         continue
       let entry = dc.entryOf(name).valueOr:
@@ -1769,6 +1786,8 @@ proc storedValues(
     if own.len == 1:
       its.value = own[0]{"configuration"}.lastRecord.bytesAt("value")
     if its.value.len == 0:
+      if its.stays:
+        continue
       return err("the value of " & name & " is not in its answer")
     r.values.add(its)
   ok(r)
@@ -1814,9 +1833,6 @@ proc runningValues(
     if value.len == 0 or Opt.some(value) == was.provisioned_configuration:
       continue
     result.examined = true
-    if name == m.instance and
-        m.provisioned_configuration == was.provisioned_configuration:
-      continue
     result.values.add(
       NodeValue(
         entry: m,
@@ -1825,6 +1841,9 @@ proc runningValues(
         base: was.provisioned_configuration,
         declaration: was.configuration.get,
         lines: readOr(n.appliedPath, ""),
+        stays:
+          name == m.instance and
+          m.provisioned_configuration == was.provisioned_configuration,
       )
     )
 
@@ -1851,29 +1870,25 @@ proc takeValues(n: Node, own: var Own, now: Side, its: NodeValues) =
   var texts: seq[(string, NodeValue)]
   for v in its.values:
     let base = names.instances.filterIt(it.present == v.entry.instance)
-    let change = carried(
-      Live(
-        name: (if base.len > 0: base[0].base else: v.entry.instance),
-        declaration: v.declaration,
-        value: v.value,
-        base: v.base,
-        next: v.entry.provisioned_configuration.get(encodeCbor(cborMap())),
-        before: settingsOf(
-          ownLines(v.lines).mapIt(meaningOf(it.text, names)), v.entry.instance
-        ),
-        now: settingsOf(own.meanings, v.entry.instance),
-      )
+    let live = Live(
+      name: (if base.len > 0: base[0].base else: v.entry.instance),
+      declaration: v.declaration,
+      value: v.value,
+      base: v.base,
+      next: v.entry.provisioned_configuration.get(encodeCbor(cborMap())),
+      before: settingsOf(
+        ownLines(v.lines).mapIt(meaningOf(it.text, names)), v.entry.instance
+      ),
+      now: settingsOf(own.meanings, v.entry.instance),
     )
+    if v.stays:
+      let keys = unheard(live)
+      if keys.len > 0:
+        own.unheard.add((v.entry.instance, keys))
+      continue
+    let change = carried(live)
     if change.fault.len > 0:
-      own.faults.add(
-        change.fault & (
-          if v.base.isNone:
-            "\nWrite the values that you want for them as a line into config/" &
-              OwnChangesName & ": daemon config module-config " & v.name & " --set KEY=VALUE"
-          else:
-            ""
-        )
-      )
+      own.faults.add(change.fault)
       continue
     if change.older.len > 0:
       own.older.add((v.entry.instance, change.older))
@@ -1935,10 +1950,11 @@ proc ownOf(
         )
         return
   # The state would be moved, and the node would not become ready.
-  let stops = its.changed & (if transfers.len > 0: its.weak else: @[])
+  let weak = its.weak.mapIt(it.name)
+  let stops = its.changed & (if transfers.len > 0: weak else: @[])
   for name in stops.deduplicate:
     result.faults.add(
-      if name in its.weak:
+      if name in weak:
         name & " " & Weak & ". Give it back before the upgrade, " &
           n.giveBack(result, name)
       else:
@@ -1979,6 +1995,13 @@ proc hinders(own: Own): seq[string] =
 proc plural(n: int, one: string): string =
   $n & " " & one & (if n == 1: "" else: "s")
 
+proc withoutEffect(n: Node, name: string, keys: seq[Path]): string =
+  "changed in config/" & OwnChangesName & ", without effect: " & name & ", " & keys.shown &
+    ". The configuration gives " & name & " what it gave before, so what was set on the " &
+    "running node holds. To take that back, while the node runs: lcn-node" & n.dirArg &
+    " ctl config stage " & name & " " & keys.mapIt("--set " & it.shown & "=…").join(" ") &
+    ". It counts from the next start of " & name
+
 proc sayValues(n: Node, own: Own) =
   ## The keys that were set on the running node. Their values can be secret.
   for (name, keys) in own.keys:
@@ -1991,16 +2014,27 @@ proc sayValues(n: Node, own: Own) =
       "  set on the running node, and in config/" & OwnChangesName &
         " since then: " & name & ", " & keys.shown & ". The file's line holds"
     )
+  for (name, keys) in own.unheard:
+    say("  " & n.withoutEffect(name, keys))
 
-proc sayOwn(n: Node, own: Own) =
+proc sayOwn(n: Node, own: Own, waits = 0) =
+  ## `waits`: how long the start that follows waits for the modules, in seconds.
   hindering = hinders(own)
   ownDenies = (own.meanings & own.takenMeanings).anyIt(it.kind == "deny")
   let present = own.lines.mapIt(it.text).toHashSet
   let gone = ownLines(readOr(n.appliedPath, "")).filterIt(it.text notin present)
-  for name in own.weak:
+  for x in own.weak:
     say(
-      "--- " & name & " " & Weak & ". It does not start, and the node does not become " &
-        "ready. Give it back " & n.giveBack(own, name)
+      "--- " & x.name & " " & Weak & ". It does not start, and the node does not become " &
+        "ready. Give it back " & n.giveBack(own, x.name) &
+        "\nThen start it: lcn-node" & n.dirArg & " ctl module start " & x.module &
+        " --instance " & x.name & (
+        if waits > 0:
+          "\nlcn-node waits " & $waits & " s for the modules and then stops the node; " &
+            "--startup-timeout gives you longer"
+        else:
+          ""
+      )
     )
   if own.lines.len + own.taken.len + own.older.len + gone.len == 0:
     return
@@ -2378,7 +2412,7 @@ proc firstRun(n: Node, o: Opts): NodeConfig =
     die("cannot remove " & creating & ": " & e.msg)
   say("--- the first run is done: " & JsonMarker & " written")
 
-proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
+proc laterRun(n: Node, checked: NodeConfig, waits: int): NodeConfig =
   var c = checked
   var m = readMarker(n.dir)
   say("lcn-node: " & n.dir & " (made by this build)")
@@ -2419,7 +2453,7 @@ proc laterRun(n: Node, checked: NodeConfig): NodeConfig =
     "The node was not started, and nothing was changed.",
   )
   c.bytes = own.bytes
-  n.sayOwn(own)
+  n.sayOwn(own, waits)
   if toStr(c.bytes) == held:
     if readOr(n.lastConfigPath, "") != held:
       writeAtomically(n.lastConfigPath, held)
@@ -3126,7 +3160,7 @@ proc cmdRun(o: Opts) =
     )
   installSignals()
   if st == dsLater:
-    c = n.laterRun(c)
+    c = n.laterRun(c, o.startupTimeoutS)
   else:
     if st == dsUnfinished:
       say(
@@ -3496,20 +3530,32 @@ proc cmdUpgrade(o: Opts) =
       say("lcn-node upgrade: failed: " & failure)
     say("logs/logosd.err ends:")
     say(n.logTail())
-    let neverRan =
+    let noLock =
       "the transfer source is hosted and its restart lock is missing" in n.logTail(500)
     discard n.stopNode(lg, signals())
-    if neverRan:
-      # [IMPL] The source is an instance that an earlier upgrade made and that never ran.
-      # logosd looks at every transfer before it applies one, so nothing was moved. The
-      # build of that upgrade can finish it, but not on this one's configuration.
+    if noLock:
+      # [IMPL] logosd looks at every transfer before it applies one, so nothing was moved.
+      # An upgrade that ends well takes its transfers out of the configuration. So a source
+      # that one of them made is an instance that never ran: the build of that upgrade can
+      # finish it, but not on this one's configuration. Else its lock file was there.
+      let made = p.heldDc.state_transfers.get(@[]).mapIt(it.to)
+      let neverRan = p.transfers.filterIt(it.`from` in made).mapIt(it.`from`)
       discard n.setConfig(p.held.toOpenArrayByte(0, p.held.high), ", the one from before")
       n.noteApplied(appliedBefore)
       say(
         "lcn-node upgrade: nothing was moved, and the configuration from before is set " &
-          "again. A module whose state an earlier upgrade moved never ran since, and " &
-          "logosd moves no state from such a one. Run `lcn-node" & n.dirArg &
-          " upgrade` once with the build of that earlier upgrade, and then this one again"
+          "again. " & (
+          if neverRan.len > 0:
+            "An earlier upgrade moved the state of " & neverRan.join(", ") &
+              ", which never ran since, and logosd moves no state from such a one. Run " &
+              "`lcn-node" & n.dirArg &
+              " upgrade` once with the build of that earlier upgrade, and then this one again"
+          else:
+            "logosd's log names a lock file that is gone from the session's directory, and " &
+              "without it logosd moves no state. Start the node once with the build that it " &
+              "ran with, until it is ready, and stop it: that makes the file. Then run this " &
+              "upgrade again"
+        )
       )
     finish(1)
 
@@ -3803,8 +3849,10 @@ proc cmdChanges(o: Opts) =
       "set on the running node, and in the file since then: " & name & ", " & keys.shown &
         ". The file's line holds from the next start or upgrade that changes " & name
     )
-  for name in own.weak:
-    say(name & " " & Weak)
+  for (name, keys) in own.unheard:
+    say(n.withoutEffect(name, keys))
+  for x in own.weak:
+    say(x.name & " " & Weak)
   if own.unread.len > 0:
     say("what was set on the running node cannot be read now: " & own.unread)
   let hand = n.handChanges(p.held, own.bytes, p.config.bytes, own)
