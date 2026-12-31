@@ -5,7 +5,7 @@
 ## lcn-node sets its own configuration at each start and upgrade and has `logosctl` run
 ## the lines on it: `lcn_node.nim` runs the commands.
 
-import std/[algorithm, json, os, sequtils, strutils]
+import std/[os, sequtils, strutils, tables]
 import results
 import logos_daemon/[config, ctlhelpers]
 import ./[nodelib, ownrules]
@@ -51,17 +51,6 @@ proc namedInstances*(n: InstanceNames): seq[NamedInstance] =
   ]:
     result.add(NamedInstance(base: base, module: module, present: present))
 
-proc blockchainVersions(share: string): Result[seq[(string, string)], string] =
-  ## The versions of `policy-classes.json` with their files, the newest first.
-  var found: seq[(int, string, string)]
-  try:
-    for version, file in parseFile(share / "policy-classes.json")["contracts"]:
-      found.add((parseInt(version[1 .. ^1]), version, share / file.getStr))
-  except CatchableError as e:
-    return err(share / "policy-classes.json" & ": " & e.msg)
-  found.sort(order = SortOrder.Descending)
-  ok(found.mapIt((it[1], it[2])))
-
 proc moduleContracts*(p: NodePaths, whole = true): Result[seq[ModuleContract], string] =
   ## Every contract of the seven modules' packages. `whole` false: one that cannot be
   ## read is left out, for packages of another build.
@@ -97,20 +86,16 @@ proc moduleContracts*(p: NodePaths, whole = true): Result[seq[ModuleContract], s
   )
   ?add(DeliveryModule, "", p.deliveryPackage / "delivery_module.cddl", @[metrics])
   let share = p.blockchainPackage / "share" / "logos-blockchain-module"
-  let versions = blockchainVersions(share)
-  if versions.isErr and whole:
-    return err(versions.error)
-  for i, (version, path) in versions.get(@[]):
-    let its =
-      if "_implements" in readFile(path):
-        @[metrics]
-      else:
-        @[]
+  let its = blockchainContracts(share)
+  if its.isErr and whole:
+    return err(its.error)
+  let documents = metrics & its.get(@[]).filterIt(it.public).mapIt(it.path)
+  for i, c in its.get(@[]):
     ?add(
-      BlockchainModule,
-      version,
-      path,
-      its,
+      if c.public: c.name else: BlockchainModule,
+      if c.public: "" else: c.name,
+      c.path,
+      implemented(readFile(c.path), documents),
       if i == 0:
         share / "blockchain_module.lcnbd"
       else:
@@ -120,6 +105,22 @@ proc moduleContracts*(p: NodePaths, whole = true): Result[seq[ModuleContract], s
   ?add("lcn.storage_fetch", "", fetch, @[])
   ?add("lcn.metrics_source", "", metrics, @[])
   ok(found)
+
+proc operatorsVersion*(
+    contracts: openArray[ModuleContract], name: string, event: bool
+): Opt[ModuleContract] =
+  ## The contract for a call of blockchain_module's `name`, or a subscription to it, that
+  ## names none. `logosctl` asks for the main one, v4, and there the operator's CLI has
+  ## `discover` alone: what it may do is granted under v3 (G1453). None for a name that
+  ## v3 does not declare itself.
+  for c in contracts:
+    if c.name != BlockchainModule or c.version != "v3":
+      continue
+    let its = if event: c.names.events else: c.names.methods
+    for word in [name, name & "_event"]:
+      let root = its.getOrDefault(word)
+      if root.len > 0 and root notin c.names.inInterface:
+        return Opt.some(c)
 
 proc nodeNames*(n: InstanceNames, contracts: seq[ModuleContract]): NodeNames =
   NodeNames(by: "lcn-node", instances: namedInstances(n), contracts: contracts)

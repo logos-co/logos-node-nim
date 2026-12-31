@@ -147,6 +147,10 @@ let
     dir = "tests";
     main = "policy_check";
     output = "policy-check";
+    extraSources = [
+      ../src/ownchanges.nim
+      ../src/ownrules.nim
+    ];
     installPhase = ''
       install -Dm755 build/policy-check $out/bin/policy-check
     '';

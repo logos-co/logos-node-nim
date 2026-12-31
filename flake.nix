@@ -2,30 +2,30 @@
   description = "lcn-node: one-command 7-module Logos Core node (Storage, LEZ RLN, RLN, Membership Alloc, Delivery, Blockchain, OpenMetrics) under logosd";
 
   inputs = {
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/84caacca556b7c3c7e0728796b6e78b8103cf553";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/c38d1503e55884950caa6f3179025ba713ceba78";
     logos-sdk-nim = {
-      url = "github:logos-co/logos-sdk-nim/f817819f9958d60aefd76e57da3ff51fffc0cf2b";
+      url = "github:logos-co/logos-sdk-nim/94f9b51d386a643eddf3bb21e02c68749eff07f4";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     logos-core-nim = {
-      url = "github:logos-co/logos-core-nim/743810af7a56c50796643c5e0cfd223fcb0ca0b5";
+      url = "github:logos-co/logos-core-nim/2a7994a6f2f0731891ff75cbc48d6e01d647edf9";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
     logosd-nim = {
-      url = "github:logos-co/logosd-nim/24921106bbaeccf0a1e8d989848e62826a3cbcf8";
+      url = "github:logos-co/logosd-nim/81364561e3e7f023eb200518719ea834b370c185";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logos-core-nim.follows = "logos-core-nim";
     };
     logos-sdk-rust = {
-      url = "github:logos-co/logos-sdk-rust/b9240f127b52fb447f060c2c27cae244dd7a0b73";
+      url = "github:logos-co/logos-sdk-rust/95a4dfdb97e6a759b0fbe6dc437478e25f92b935";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logosd-nim.follows = "logosd-nim";
     };
     logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp/8bae99a30154625f6146d8159cd5553176cf4ea1";
+      url = "github:logos-co/logos-sdk-cpp/f89ae02fec5881d21b38a349b711fd563779305e";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     nixpkgs.follows = "logos-sdk-common/nixpkgs";

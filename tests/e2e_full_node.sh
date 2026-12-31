@@ -307,6 +307,31 @@ r=$(ctl call blockchain_module balance "address=$first_addr")
 echo "  balance($first_addr): $r"
 [ "$(printf '%s' "$r" | jq -r .status)" = "ok" ] || die "balance failed: $r"
 
+# The operator's CLI has its rights under v3, v2 and v1, and `ctl` asks for v3 where no
+# --contract is given. It says so on stderr alone.
+root_of() { jq -r ".fingerprint.blockchain_$1_root" "$NODE_DIR/lcn-node.json"; }
+CTL_ERR="$WORK/ctl.err"
+ctl call blockchain_module node_info 2>"$CTL_ERR" | jq -e '.status == "ok"' >/dev/null ||
+  die "node_info without --contract failed"
+grep -q "asks for blockchain_module:v3, since no --contract is given" "$CTL_ERR" ||
+  die "ctl does not say which version it asks for: $(cat "$CTL_ERR")"
+ctl call blockchain_module node_info --contract "$(root_of v2)" 2>"$CTL_ERR" | jq -e '.status == "ok"' >/dev/null ||
+  die "node_info on v2 failed"
+! grep -q "asks for" "$CTL_ERR" || die "ctl changed a call with --contract: $(cat "$CTL_ERR")"
+call_code() { ctl call blockchain_module "$@" 2>/dev/null | jq -r '.code // "ok"'; }
+# On v4 and on the two interfaces for callers whom nobody knows, nothing may be called.
+for asked in "node_info --contract $(root_of v4)" "transaction_terms" "send_terms"; do
+  # shellcheck disable=SC2086
+  [ "$(call_code $asked)" = NOT_AUTHORISED ] || die "$asked: $(call_code $asked), expected NOT_AUTHORISED"
+done
+# A person's deny for v3 stops the call that names no version, and not the one on v2.
+[ "$(call_code time_info)" = ok ] || die "time_info: $(call_code time_info)"
+ctl policy add-rule --kind deny --subject-instance lcn_call --action call \
+  --contract blockchain_module:v3 --method time_info >/dev/null || die "the deny for v3 is refused"
+[ "$(call_code time_info)" = NOT_AUTHORISED ] || die "a deny for v3 is passed by: $(call_code time_info)"
+[ "$(call_code time_info --contract "$(root_of v2)")" = ok ] || die "a deny for v3 holds for v2 too"
+echo "  ctl asks for v3 by itself; v4 and the public interfaces are refused; a deny for v3 holds"
+
 ev_count=$("$LN" --data-dir "$NODE_DIR" ctl --json --timeout 120000 \
   subscribe blockchain_module chain_progress --for 15s | wc -l | tr -d ' ')
 echo "  chain_progress events in 15s: $ev_count"

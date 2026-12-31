@@ -1035,13 +1035,16 @@ UPLOAD="$DENY --contract storage_module --method storage.upload_init --provider 
 INFO="$DENY --contract blockchain_module --method node_info"
 BALANCE="$DENY --contract blockchain_module --method balance"
 OMDENY="--kind deny .*--contract openmetrics_module .*openmetrics"
-refused_in() { # METHOD "v3 v2 v1" [ARG...]: refused in each of these versions
+refused_in() { # METHOD "v4 v3 v2 v1" [ARG...]: refused in each of these versions
   local v m=$1 versions=$2 code
   shift 2
   for v in $versions; do
     code=$(lj "$D1" call blockchain_module "$m" "$@" --contract "$(jq -r ".fingerprint.blockchain_${v}_root" "$D1/lcn-node.json")" | jq -r .code)
     [ "$code" = NOT_AUTHORISED ] || { echo "  $m in $v: $code"; return 1; }
   done
+  # Without --contract the call asks for v3.
+  code=$(lj "$D1" call blockchain_module "$m" "$@" | jq -r .code)
+  [ "$code" = NOT_AUTHORISED ] || { echo "  $m without --contract: $code"; return 1; }
 }
 info_refused() { refused_in node_info "$1"; }
 balance_refused() {
@@ -1208,20 +1211,20 @@ c26() {
   newout changes26
   "$LN" --data-dir "$D1" changes >"$LOUT" 2>&1 || { cat "$LOUT"; return 1; }
   cat "$LOUT"
-  grep -q "blockchain_module: v3, v2 and v1" "$LOUT" && grep -q "gives control of the Runtime" "$LOUT" &&
+  grep -q "blockchain_module: v4, v3, v2 and v1" "$LOUT" && grep -q "gives control of the Runtime" "$LOUT" &&
     ! grep -q "warn" "$LOUT" || return 1
   launch own26 "$D1"
   ready || return 1
   grep "own-changes\|  line\|control" "$LOUT"
   grep -q "4 lines of your own (3 rules, 1 setting)" "$LOUT" &&
     grep -q "gives control of the Runtime: line 4: .*set_remote_listener" "$LOUT" || return 1
-  all_ready "$D1" && upload_refused && info_refused "v3 v2 v1" || return 1
+  all_ready "$D1" && upload_refused && info_refused "v4 v3 v2 v1" || return 1
   level_warns blockchain || return 1
   # A line is tried on the node first: the same names, and each version that has the
   # method (`balance` is not in v1).
   # shellcheck disable=SC2086
   "$LN" --data-dir "$D1" ctl $BALANCE --provider blockchain 2>&1 | sed 's/^/  | /'
-  balance_refused "v3 v2" || return 1
+  balance_refused "v4 v3 v2" || return 1
   # `changes` says what the next start would add, and adds nothing itself.
   "$LN" --data-dir "$D1" changes >"$LC/changes26" 2>&1 || { cat "$LC/changes26"; return 1; }
   sed -n '/set with logosctl/,$p' "$LC/changes26"
@@ -1232,14 +1235,14 @@ c26() {
   launch own26b "$D1"
   ready || return 1
   own_text
-  # One line for both versions; what was taken out no longer holds.
+  # One line for all versions; what was taken out no longer holds.
   [ "$(own_count)" = 4 ] && [ "$(grep -c -- "--contract blockchain_module --method balance" "$OWN")" = 1 ] &&
     grep -A1 "taken out of config/own-changes" "$LOUT" | grep -q upload_init || return 1
-  balance_refused "v3 v2" && info_refused "v3 v2 v1" && [ "$(upload_code)" != NOT_AUTHORISED ] &&
+  balance_refused "v4 v3 v2" && info_refused "v4 v3 v2 v1" && [ "$(upload_code)" != NOT_AUTHORISED ] &&
     stop_run && [ "$LCODE" = 0 ]
 }
 if c26; then
-  pass 26 "in force after a start, under v3, v2 and v1; one tried with ctl lasts; one taken out is gone"
+  pass 26 "in force after a start, under v4, v3, v2 and v1; one tried with ctl lasts; one taken out is gone"
 else
   fail 26 "$(tail -5 "$LOUT")"
 fi
@@ -1667,7 +1670,7 @@ c19() {
   own_rules --file "$DC1" 2>/dev/null || return 1
   # shellcheck disable=SC2086
   lj "$D1" $BALANCE --provider blockchain --file "$DC1" >/dev/null 2>&1 || return 1
-  [ "$(rules_in "$DC1")" = $((own + 4)) ] || return 1
+  [ "$(rules_in "$DC1")" = $((own + 5)) ] || return 1
   launch_inner upgrade19 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed" upgrade
   # And the same rules again, to the logosd that runs for the upgrade.
   t19=$SECONDS
@@ -1684,12 +1687,12 @@ c19() {
   [ "$LCODE" = 0 ] && [ "$added" = yes ] || return 1
   # The allow is named, at each of the two sets. (Check 20: what an upgrade itself
   # sets is not a change by hand.) The deny rules are in the file now, that for
-  # `balance` as one line for all versions; the rules: three and one from the lines
-  # that were there, one for openmetrics and two for `balance`.
+  # `balance` as one line for all versions; the rules: four and one from the lines
+  # that were there, one for openmetrics and three for `balance`.
   [ "$(grep -c "changed by hand" "$LOUT")" = 2 ] && [ "$(grep -cF "$GONE" "$LOUT")" = 2 ] &&
     grep -q "the configuration, after the upgrade:" "$LOUT" || return 1
   kept=$(sed -n 's/.* ctl policy show --file //p' "$LOUT" | tail -1)
-  [ "$(rules_in "$kept")" = $((own + 8)) ] && [ "$(rules_in "$DC1")" = $((own + 7)) ] || return 1
+  [ "$(rules_in "$kept")" = $((own + 10)) ] && [ "$(rules_in "$DC1")" = $((own + 9)) ] || return 1
   [ "$(own_count)" = 6 ] && [ "$(grep -c -- "--contract blockchain_module --method balance" "$OWN")" = 1 ] &&
     grep -q "set on the running node: blockchain_g2, time.update_interval" "$LOUT" &&
     grep -q "declares the configuration of blockchain_g2 anew. .*: log.level, time.update_interval$" "$LOUT" ||
@@ -1704,7 +1707,7 @@ c19() {
   devnet_keys "$D1" || return 1
   spend_kept || { echo "  the spend's record is lost"; return 1; }
   # The lines name `blockchain`, and hold on blockchain_g2.
-  info_refused "v3 v2 v1" && balance_refused "v3 v2" && upload_refused && level_warns blockchain_g2 &&
+  info_refused "v4 v3 v2 v1" && balance_refused "v4 v3 v2" && upload_refused && level_warns blockchain_g2 &&
     in_force blockchain_g2 "$INTERVAL" || return 1
   stop_run && [ "$LCODE" = 0 ] && no_hosts
 }
@@ -1747,7 +1750,7 @@ c20() {
   [ "$(jq -r .instances.blockchain "$D1/lcn-node.json")" = "blockchain_g4" ] || return 1
   launch_inner afterupg20 "$D1" "LCN_NODE_BLOCKCHAIN_MODULE=$LC/bc-changed"
   ready 400 || return 1
-  devnet_keys "$D1" && info_refused "v3 v2 v1" && [ "$(own_count)" = 6 ] || return 1
+  devnet_keys "$D1" && info_refused "v4 v3 v2 v1" && [ "$(own_count)" = 6 ] || return 1
   # Taken over at the first upgrade, and there after the next ones too.
   level_warns blockchain_g4 && in_force blockchain_g4 "$INTERVAL" || return 1
   stop_run && [ "$LCODE" = 0 ] && no_hosts

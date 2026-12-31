@@ -263,7 +263,8 @@ proc cmdPackAll(opts: seq[(string, string)]) =
       pkgName = "logos.blockchain"
       modName = BlockchainModule
       binaryPath = libPath(pkgDir, "logos_blockchain_module")
-      # blockchain_module.lcnbd embeds v3 primary + extends v1 and v2 + implements lcn.metrics_source.
+      # blockchain_module.lcnbd embeds v4 primary + extends v1, v2 and v3 + implements lcn.metrics_source
+      # and the module's two public interfaces.
       contractPath = bcShare / "blockchain_module.lcnbd"
       cfgDeclPath = tmpBase / "blockchain-config-declaration.cbor"
       writeBytesFile(cfgDeclPath, blockchainDeclaration(bcShare / "blockchain_config.cddl"))

@@ -3,7 +3,9 @@
 ## operator's local CLI instance may have.
 ##
 ## - `blockchain_module`: every class of its `policy-classes.json` marked
-##   `"remote": "never"` (`spend`, `keys`, `pow-mining`; G476).
+##   `"remote": "never"` (`spend`, `keys`, `pow-mining`; G476). Nobody at all may have
+##   those marked `"remote": "public"` (`public-read`, `public-send`; G1453): the node
+##   serves no stranger.
 ## - `storage_module`: the administrative name methods, `storage.name_publish`
 ##   and `storage.name_stop_publishing`.
 ##
@@ -12,14 +14,14 @@
 ##
 ## Environment: the `LCN_NODE_*` variables of the `lcn-node` wrapper.
 
-import std/[json, os]
+import std/[json, os, sequtils, tables]
 import results
 import logos_sdk_common/commitment
 import logos_sdk_common/iface/accept
 import logos_core/authority/[facts, policy]
 from logos_daemon/daemon_config_types import
   LcnAuthorityPolicy, LcnDaemonConfig, LcnDcPolicyKind, decode, encode
-import ../src/nodelib
+import ../src/[nodelib, ownchanges]
 
 const OtherRuntime = "0b8f7c1e-5a1d-4c53-9a77-2f1f6f0d9e11"
 
@@ -116,18 +118,23 @@ proc onlyMethod(root: seq[byte]): Opt[RouteAccess] =
     )
   )
 
-proc operatorOnly(what: string, contract: seq[byte], provider: string, m: seq[byte]) =
-  ## `what` is called, and a route for it established, by `lcn_call` alone.
+proc callers(
+    what: string, contract: seq[byte], provider: string, m: seq[byte], its: seq[string]
+) =
+  ## `what` is called, and a route for it established, by `its` alone.
   for (name, who) in consumers:
     for action in [PaActionKind.Call, PaActionKind.Establish_route]:
       let
         got = allowed(who, request(contract, [action], provider, onlyMethod(m)))
-        expected = name == CliInstance
+        expected = name in its
       want(
         got == expected,
         what & ": " & $action & " is " & (if got: "allowed" else: "refused") & " to " &
           name,
       )
+
+proc operatorOnly(what: string, contract: seq[byte], provider: string, m: seq[byte]) =
+  callers(what, contract, provider, m, @[CliInstance])
 
 proc declared(cddl: string, interfaces: openArray[string], name: string): seq[byte] =
   let
@@ -138,29 +145,64 @@ proc declared(cddl: string, interfaces: openArray[string], name: string): seq[by
 
 let metricsDoc = readFile(paths.metricsSourceCddl)
 
-# blockchain_module: the never-remote classes.
-var never: seq[string]
+proc discoverAlone(
+    contract: string, root: seq[byte], file: string, interfaces: openArray[string], e: JsonNode
+) =
+  ## Nobody may use what the class `e` names on `contract`.
+  let class = e["class"].getStr & " (" & contract & ")"
+  for m in e["methods"].items:
+    let its = declared(file, interfaces, m.getStr)
+    callers(class & " " & m.getStr, root, BlockchainInstance, its, @[])
+  for x in e["events"].items:
+    let its = Opt.some(
+      RouteAccess(
+        methods: Opt.some(newSeq[seq[byte]]()),
+        publish_events: Opt.some(newSeq[seq[byte]]()),
+        subscribe_events: Opt.some(@[declared(file, interfaces, x.getStr)]),
+      )
+    )
+    for (name, who) in consumers:
+      for action in [PaActionKind.Subscribe_event, PaActionKind.Establish_route]:
+        want(
+          not allowed(who, request(root, [action], BlockchainInstance, its)),
+          class & " " & x.getStr & ": " & $action & " is allowed to " & name,
+        )
+
+# blockchain_module: the never-remote classes, the public ones, and v4, which has none.
+var never, public: seq[string]
 block:
   let
     dir = paths.blockchainPackage / "share" / "logos-blockchain-module"
     doc = parseFile(dir / "policy-classes.json")
+    contracts = blockchainContracts(dir).expect("policy-classes.json")
+    documents = paths.metricsSourceCddl & contracts.filterIt(it.public).mapIt(it.path)
   for e in doc["classes"].items:
+    if e["contract"].getStr == "v3":
+      let v4 = dir / doc["contracts"]["v4"].getStr
+      discoverAlone(
+        "v4", cfg.blockchainV4, v4,
+        implemented(readFile(v4), documents).mapIt(readFile(it)), e,
+      )
     if not e.hasKey("remote"):
       continue
     let
       version = e["contract"].getStr
       file = dir / doc["contracts"][version].getStr
-      interfaces =
-        if version == "v3":
-          @[metricsDoc]
-        else:
-          @[]
-      root =
-        case version
-        of "v3": cfg.blockchainV3
-        of "v2": cfg.blockchainV2
-        else: cfg.blockchainV1
+      interfaces = implemented(readFile(file), documents).mapIt(readFile(it))
       class = e["class"].getStr & " (" & version & ")"
+    if e["remote"].getStr == "public":
+      let its = cfg.blockchainPublic.filterIt(it[0] == version)
+      want(its.len == 1, class & " is not on one of the module's interfaces")
+      for (_, root) in its:
+        discoverAlone(version, root, file, interfaces, e)
+      public.add class
+      echo "ok: ", class, ": nobody has it"
+      continue
+    let root =
+      case version
+      of "v3": cfg.blockchainV3
+      of "v2": cfg.blockchainV2
+      else: cfg.blockchainV1
     never.add class
     for m in e["methods"].items:
       operatorOnly(
@@ -172,10 +214,16 @@ block:
     echo "ok: ", class, ": ", e["methods"].len, " methods, the operator's CLI only"
 want("pow-mining (v3)" in never, "pow-mining is not a never-remote class of v3")
 want("spend (v3)" in never and "keys (v3)" in never, "spend or keys may be remote")
+want(
+  public ==
+    @["public-read (blockchain_public_read)", "public-send (blockchain_public_send)"],
+  "the public classes are " & $public,
+)
 
 # No consumer but the operator's has anything on blockchain's own contracts.
 for (name, who) in consumers:
-  for root in [cfg.blockchainV3, cfg.blockchainV2, cfg.blockchainV1]:
+  for root in @[cfg.blockchainV4, cfg.blockchainV3, cfg.blockchainV2, cfg.blockchainV1] &
+      cfg.blockchainPublic.mapIt(it[1]):
     want(
       allowed(who, request(root, [PaActionKind.Discover])) == (name == CliInstance),
       "discover on a blockchain contract: " & name,
@@ -185,7 +233,40 @@ for (name, who) in consumers:
       not allowed(who, request(root, [PaActionKind.Call], BlockchainInstance)),
       "the whole blockchain contract is granted to " & name,
     )
-echo "ok: blockchain's contracts are granted to the operator's CLI alone, by class"
+    # The operator's subscriptions are on v3 (G1453): with the right on v4 alone they
+    # would open and stay silent.
+    want(
+      allowed(who, request(root, [PaActionKind.Publish_event], BlockchainInstance)) ==
+        (name == BlockchainInstance and root in [cfg.blockchainV4, cfg.blockchainV3]),
+      "publish-event on a blockchain contract: " & name,
+    )
+# The module may publish on v4 (G1453), and that shows nobody an event: no consumer may
+# subscribe to one there, nor to one of the public interfaces.
+var closed = 0
+for c in moduleContracts(paths).expect("the modules' contracts"):
+  let root = c.names.root
+  if root != cfg.blockchainV4 and cfg.blockchainPublic.allIt(it[1] != root):
+    continue
+  for event, its in c.names.events:
+    inc closed
+    let access = Opt.some(
+      RouteAccess(
+        methods: Opt.some(newSeq[seq[byte]]()),
+        publish_events: Opt.some(newSeq[seq[byte]]()),
+        subscribe_events: Opt.some(@[its]),
+      )
+    )
+    for (name, who) in consumers:
+      want(
+        not allowed(
+          who, request(root, [PaActionKind.Subscribe_event], BlockchainInstance, access)
+        ),
+        event & " of " & c.name & " " & c.version & " is open to " & name,
+      )
+want(closed > 0, "no event of blockchain's v4 is asked for")
+echo "ok: nobody may subscribe on v4 or a public interface, ", closed, " names of events"
+echo "ok: blockchain's contracts are granted to the operator's CLI alone, by class, and " &
+  "v4 and the public interfaces for discover only"
 
 # storage_module: the administrative name methods.
 let storageDocs = [readFile(paths.storageFetchCddl), metricsDoc]

@@ -73,6 +73,7 @@ const
     ("rln_primary_root", "rln's primary contract root"),
     ("membership_alloc_primary_root", "membership_alloc's primary contract root"),
     ("delivery_primary_root", "delivery's primary contract root"),
+    ("blockchain_v4_root", "blockchain's v4 contract root"),
     ("blockchain_v3_root", "blockchain's v3 contract root"),
     ("blockchain_v2_root", "blockchain's v2 contract root"),
     ("blockchain_v1_root", "blockchain's v1 contract root"),
@@ -789,6 +790,7 @@ proc fingerprint(c: NodeConfig): JsonNode =
     "rln_primary_root": hexOf(c.rlnPrimary),
     "membership_alloc_primary_root": hexOf(c.membershipAllocPrimary),
     "delivery_primary_root": hexOf(c.deliveryPrimary),
+    "blockchain_v4_root": hexOf(c.blockchainV4),
     "blockchain_v3_root": hexOf(c.blockchainV3),
     "blockchain_v2_root": hexOf(c.blockchainV2),
     "blockchain_v1_root": hexOf(c.blockchainV1),
@@ -3108,8 +3110,8 @@ proc fingerprintCheck(n: Node, o: Opts): NodeConfig =
     let kept = m["fingerprint"]{key}.getStr
     if kept != fp[key].getStr:
       diffs.add(
-        "  " & label & ": " & kept & " in the directory, " & fp[key].getStr &
-          " in this build"
+        "  " & label & ": " & (if kept.len > 0: kept else: "none") &
+          " in the directory, " & fp[key].getStr & " in this build"
       )
       if key notin EntryNames and key != "permissions_blake3":
         named = true
@@ -3755,6 +3757,20 @@ proc runOwn(n: Node, args: seq[string], line: Line): seq[string] =
       quit(if o.code > 0: o.code else: 1)
   m.commands[^1] & kept
 
+proc withVersion(args: seq[string], line: Line): seq[string] =
+  ## `args`, a call or a subscription, with the contract of `operatorsVersion`. One to
+  ## another Runtime is left as it is: what its operator grants is not known here.
+  if line.words.len < 3 or line.words[1] != BlockchainModule or "contract" in line.opts or
+      "node" in line.opts:
+    return args
+  let contracts = moduleContracts(buildFromEnv().paths, whole = false).get(@[])
+  let its =
+    operatorsVersion(contracts, line.words[2], event = line.path == "subscribe")
+  if its.isNone:
+    return args
+  remark("asks for " & its.get.called & ", since no --contract is given")
+  args & ("--contract=" & hexOf(its.get.names.root))
+
 proc cmdCtl(o: Opts) =
   var n = resolveNode(o, needBuild = false)
   if not fileExists(n.dir / JsonMarker):
@@ -3771,6 +3787,8 @@ proc cmdCtl(o: Opts) =
     if line.get.path in [AddRule, ModuleConfig]:
       n.build = buildFromEnv()
       args = n.runOwn(args, line.get)
+    elif line.get.path in ["call", "subscribe"]:
+      args = withVersion(args, line.get)
     else:
       n.sayHowLong(line.get)
   let argv = @[logosctl, "--session-dir", n.session] & args

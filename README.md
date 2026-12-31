@@ -11,7 +11,7 @@ One-command 7-module Logos Core Testnet v0.4 / devnet node launcher, package pro
 | `rln` | `rln_module` | RLN membership & prover/verifier (`rln` -> `lez_rln` route) |
 | `membership_alloc` | `membership_allocation_client_module` | Sponsored RLN membership allocation client over libp2p |
 | `delivery` | `delivery_module` | Logos Delivery / Waku messaging & kernel relay (`delivery` -> `rln`, implements `lcn.metrics_source`) |
-| `blockchain` | `blockchain_module` | Logos Blockchain node (v3 + extends v2 and v1 + implements `lcn.metrics_source`) |
+| `blockchain` | `blockchain_module` | Logos Blockchain node (v4 + extends v3, v2 and v1 + implements `lcn.metrics_source`, `blockchain_public_read` and `blockchain_public_send`) |
 | `openmetrics` | `openmetrics_module` | Loopback-only (`127.0.0.1`) OpenMetrics `/health` & `/metrics` exporter (least-privilege `lcn.metrics_source` -> `{blockchain, storage, delivery}`) |
 
 ## Quick Start
@@ -50,7 +50,13 @@ Only the operator's local CLI instance, `lcn_call` (`lcn-node ctl call`), reache
 
 A rule covers one contract, so an interface that a module implements has rules of its own. The CLI has them for `lcn.storage_fetch` on `storage` and for `lcn.metrics_source` on `storage` and `delivery` (`lcn-node ctl call storage_module collect_metrics`), and `storage` may publish the event of `lcn.storage_fetch`.
 
-On `blockchain` the CLI holds every policy class of the `policy-classes.json` in the module's package, under contracts v3, v2 and v1: `chain-read`, `node-status`, `wallet-read`, `spend`, `keys` and `pow-mining` (`pow_start_mining`, `pow_stop_mining`; v3 only). `spend`, `keys` and `pow-mining` are for local subjects only (`"remote": "never"`). On `storage` it holds the whole contract, the administrative `name_publish` and `name_stop_publishing` among it. The flake check `policy` evaluates the launcher's rules for each of them.
+On `blockchain` the CLI holds these policy classes of the `policy-classes.json` in the module's package, under contracts v3, v2 and v1: `chain-read`, `node-status`, `wallet-read`, `spend`, `keys` and `pow-mining` (`pow_start_mining`, `pow_stop_mining`; v3 only). `spend`, `keys` and `pow-mining` are for local subjects only (`"remote": "never"`). On `storage` it holds the whole contract, the administrative `name_publish` and `name_stop_publishing` among it. The flake check `policy` evaluates the launcher's rules for each of them.
+
+The module's main contract is v4, which adds two interfaces for callers whom the operator does not know, `blockchain_public_read` and `blockchain_public_send`. **`lcn-node` serves no such caller:** nobody holds the classes `public-read` and `public-send`, and the module takes no stranger's transaction without `public_send` in its configuration. On v4 itself and on the two interfaces the CLI may only see that they are there (`discover`).
+
+So a call on `blockchain_module` has to name v3, v2 or v1. `lcn-node ctl call` and `lcn-node ctl subscribe` ask for v3 where you give no `--contract`, and say so on stderr. `logosctl` itself, without `lcn-node ctl`, needs `--contract` with the root (`blockchain_v3_root` in `<data-dir>/lcn-node.json`), and answers `NOT_AUTHORISED` without it.
+
+**Subscribe on v3.** `blockchain` publishes its events on v4 and v3 alone, so a subscription with the root of v2 or v1 opens and stays silent.
 
 ### Your own changes to the configuration
 
@@ -64,8 +70,8 @@ daemon config module-config blockchain --set log.level=warn
 ```
 
 - **Names are the ones you see.** `storage` means the present instance, also when an upgrade has made it `storage_g2`; so does every name that it had. `--contract storage_module` is the contract of this build. Leave out the contract's files, `--file` and hex roots.
-- **A deny rule on `blockchain_module` holds for every version of its contract** (v3, v2, v1). `--contract blockchain_module:v2` is that one alone. An allow rule is for the current version. When an upgrade brings another current version, `upgrade` names the allow rules that move to it.
-- **An interface needs a rule of its own**, as above. A deny rule on `blockchain_module` leaves `lcn.metrics_source` open, and the start says so.
+- **A deny rule on `blockchain_module` holds for every version of its contract** (v4, v3, v2, v1). `--contract blockchain_module:v2` is that one alone. An allow rule is for the current version. When an upgrade brings another current version, `upgrade` names the allow rules that move to it. **The current version is v4 now, and it was v3:** an allow rule with `--contract blockchain_module` is for v4 alone from this build on, and a module that asks for v3 is refused. Write `--contract blockchain_module:v3` to keep it.
+- **An interface needs a rule of its own**, as above. A deny rule on `blockchain_module` leaves `lcn.metrics_source` open, and the start says so. It leaves `blockchain_public_read` and `blockchain_public_send` open too, where nobody has a right as long as no rule of yours gives one.
 - **A line that names what this build does not have stops the start** before anything is set, and so does a value that the module's schema refuses. All such lines are named at once. Put `#` before a line to start without it. `upgrade` checks the file before it stops the node.
 - **`lcn-node changes` checks the file without a start,** also while the node runs, and says what each line gives. Its exit status is 1 when a line is at fault. While the node starts or stops it refuses: run it again then.
 - **Try a line on the running node first:** `lcn-node ctl policy add-rule …` reads the names in the same way.

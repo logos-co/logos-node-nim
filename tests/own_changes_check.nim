@@ -7,8 +7,11 @@
 import std/[os, osproc, posix, sequtils, streams, strutils, tables, tempfiles]
 import results
 import logos_sdk_common/cbor
+import logos_sdk_common/commitment
+import logos_core/authority/[facts, policy]
+from logos_core/authority/scopes import sortSet
 from logos_daemon/daemon_config_types import
-  LcnAuthorityPolicy, LcnApRule, decode, encode, toCbor
+  LcnAuthorityPolicy, LcnApRule, LcnDaemonConfig, decode, encode, toCbor
 from logos_daemon/ctlhelpers import canonicalPolicyCbor
 import ../src/[nodelib, ownchanges, ownsettings]
 
@@ -54,9 +57,9 @@ proc run(args: seq[string]): (int, string) =
   let text = p.outputStream.readAll()
   (p.waitForExit(), text)
 
-proc rulesOf(line: string): seq[CborValue] =
+proc rulesOf(line: string, table = names): seq[CborValue] =
   ## The rules that a line gives; the line has to be right.
-  let m = meaningOf(line, names)
+  let m = meaningOf(line, table)
   want(m.faults.len == 0, "\"" & line & "\" is refused: " & m.faults.join("; "))
   for i, command in m.commands:
     let file = dir / "policy.cbor"
@@ -93,8 +96,8 @@ proc refused(line, why: string) =
 
 want(
   names.contracts.filterIt(it.name == BlockchainModule).mapIt(it.version) ==
-    @["v3", "v2", "v1"],
-  "the versions of blockchain_module are not v3, v2 and v1",
+    @["v4", "v3", "v2", "v1"],
+  "the versions of blockchain_module are not v4, v3, v2 and v1",
 )
 let cfg = nodeConfig(paths)
 for (name, root) in {
@@ -103,11 +106,11 @@ for (name, root) in {
   RlnModule: cfg.rlnPrimary,
   MembershipAllocModule: cfg.membershipAllocPrimary,
   DeliveryModule: cfg.deliveryPrimary,
-  BlockchainModule: cfg.blockchainV3,
+  BlockchainModule: cfg.blockchainV4,
   OpenmetricsModule: cfg.openmetricsPrimary,
   "lcn.storage_fetch": cfg.storageFetch,
   "lcn.metrics_source": cfg.metricsSource,
-}:
+}.toSeq & cfg.blockchainPublic:
   want(
     names.contracts.filterIt(it.name == name)[0].names.root == root,
     name & " is not the contract that the configuration has",
@@ -254,12 +257,12 @@ proc commandsOf(line: string): int =
   meaningOf(line, names).commands.len
 
 want(
-  commandsOf(Deny & "--contract blockchain_module") == 3,
+  commandsOf(Deny & "--contract blockchain_module") == 4,
   "a deny without a version is not a rule for each version",
 )
 let balance = meaningOf(Deny & "--contract blockchain_module --method balance", names)
 want(
-  balance.faults.len == 0 and balance.commands.len == 2 and
+  balance.faults.len == 0 and balance.commands.len == 3 and
     balance.notes.anyIt("v1" in it),
   "a deny on a method that v1 lacks: " & $balance,
 )
@@ -278,13 +281,13 @@ let allow = meaningOf(Allow & "--contract blockchain_module --method node_info",
 want(
   allow.commands.len == 1 and allow.current == BlockchainModule and
     rulesOf(Allow & "--contract blockchain_module --method node_info") ==
-    rulesOf(Allow & "--contract blockchain_module:v3 --method node_info"),
+    rulesOf(Allow & "--contract blockchain_module:v4 --method node_info"),
   "an allow without a version is not for the current one",
 )
 want(
-  meaningOf(Allow & "--contract blockchain_module:v3 --method node_info", names).current ==
+  meaningOf(Allow & "--contract blockchain_module:v4 --method node_info", names).current ==
     "",
-  "an allow for v3 moves with the contract",
+  "an allow for v4 moves with the contract",
 )
 refused(Allow & "--contract blockchain_module --method nothing", "has no method")
 want(
@@ -292,13 +295,15 @@ want(
   "--include-extends of an allow is refused",
 )
 
-# As when a newer build has a v4: here the build from before had no v3.
+# The build from before had v3, and none of the public interfaces.
 var before = names
-before.contracts.keepItIf(it.version != "v3")
+before.contracts.keepItIf(
+  it.version != "v4" and it.name notin cfg.blockchainPublic.mapIt(it[0])
+)
 let moved = allow.movedTo(before, names).get("")
 want(
-  "it allows blockchain_module:v3 now, and allowed blockchain_module:v2" in moved and
-    "write --contract blockchain_module:v2" in moved,
+  "it allows blockchain_module:v4 now, and allowed blockchain_module:v3" in moved and
+    "write --contract blockchain_module:v3" in moved,
   "an allow that moves: " & moved,
 )
 want(
@@ -318,6 +323,99 @@ want(
     .movedTo(before, names).isNone,
   "an allow for v2 is said to move",
 )
+
+# Rules written for a build whose blockchain_module had v3 ---------------------------------
+
+proc cliMayCall(own: seq[CborValue], contract, `method`: seq[byte]): bool =
+  ## Whether the node's rules, with `own` beside them, let `lcn_call` call `method`: asked
+  ## of the Capability Authority's own code, where a deny that matches is final.
+  let dc = decode(LcnDaemonConfig, cfg.bytes).expect("the configuration")
+  var rules = dc.policy.arm_Capability_authority.rules
+  for x in own:
+    rules.add(decode(LcnApRule, encodeCbor(x)).expect("a rule"))
+  sortSet(rules)
+  let policy = loadPolicy(
+      encode(LcnAuthorityPolicy(source: "check", rules: rules)).expect("the policy")
+    )
+    .expect("the policy")
+  let facts = newSharedFacts("check-runtime")
+  let cli = InstanceFacts(module: "logos_cli")
+  facts.putInstance(CliInstance, cli).expect(CliInstance)
+  facts.putInstance(BlockchainInstance, InstanceFacts(module: BlockchainModule)).expect(
+    BlockchainInstance
+  )
+  facts.putProvider("provider", BlockchainInstance).expect("provider")
+  var view: FactsView
+  view.refresh(facts)
+  let asked = toScope(
+    ProviderAccessScope(
+      contract: commitment(contract),
+      actions: @[PaAction(kind: PaActionKind.Call)],
+      providers: Opt.some(@[ProviderAddress(provider: "provider")]),
+      access: Opt.some(RouteAccess(methods: Opt.some(@[`method`]))),
+    )
+  )
+  for rule in policy.rules:
+    if rule.kind in {rkAllow, rkDeny} and rule.subject.matches(snapshot(CliInstance, cli)):
+      if rule.kind == rkDeny and rule.deny.containsAny(asked, view, deny = true):
+        return false
+      if rule.kind == rkAllow and rule.allow.containsAny(asked, view):
+        result = true
+
+block:
+  let versions = names.contracts.filterIt(it.name == BlockchainModule)
+  proc open(own: seq[CborValue], name: string): string =
+    ## The versions on which the CLI may call `name`.
+    versions
+    .filterIt(
+      name in it.names.methods and cliMayCall(own, it.names.root, it.names.methods[name])
+    )
+    .mapIt(it.version)
+    .join(" ")
+
+  want(open(@[], "balance") == "v3 v2", "balance is open on " & open(@[], "balance"))
+  for (line, name, left) in [
+    # Without a version for all of them; then v3 alone, which the CLI's calls ask for.
+    (Deny & "--contract blockchain_module", "balance", ""),
+    (Deny & "--contract blockchain_module --method balance", "balance", ""),
+    (Deny & "--contract blockchain_module --method balance", "node_info", "v3 v2 v1"),
+    (Deny & "--contract blockchain_module:v3 --method transfer_funds", "transfer_funds", "v2"),
+    (Deny & "--contract blockchain_module:v3", "pow_start_mining", ""),
+  ]:
+    let (then, now) = (rulesOf(line, before), rulesOf(line))
+    want(then.len > 0 and then.allIt(it in now), line & " does not give the rules it gave")
+    for (what, rules) in {"a line of today": now, "a rule from before": then}:
+      want(
+        open(rules, name) == left,
+        line & ", " & what & ": " & name & " is open on " & open(rules, name),
+      )
+    # What a build with v3 wrote into the policy comes back as the line it was.
+    for rule in then:
+      let its = lineOf(rule, names.contracts).expect(line)
+      want(its.version != "v4" and rulesOf(its.text) == @[rule], line & " became " & its.text)
+  # A call or a subscription without --contract: v3, for its own names alone.
+  for (name, event, wanted) in [
+    ("node_info", false, "v3"),
+    ("blockchain.node_info", false, "v3"),
+    ("chain_progress", true, "v3"),
+    ("chain_progress_event", true, "v3"),
+    ("chain_progress", false, "none"),
+    ("collect_metrics", false, "none"),
+    ("transaction_terms", false, "none"),
+    ("chain_moved_event", true, "none"),
+    ("nothing", false, "none"),
+  ]:
+    let its = operatorsVersion(names.contracts, name, event)
+    let got = if its.isSome: its.get.version else: "none"
+    want(got == wanted, name & " is asked for on " & got)
+    # And there the operator's CLI may call it.
+    if its.isSome and not event:
+      want(
+        cliMayCall(@[], its.get.names.root, its.get.names.methods[name]),
+        "the CLI may not call " & name,
+      )
+  let kept = Allow & "--contract blockchain_module:v3 --method node_info"
+  want(rulesOf(kept, before) == rulesOf(kept), "an allow for v3 is another rule now")
 
 # What hides from lcn-node that the node is ready ------------------------------------------
 
@@ -436,7 +534,7 @@ for line in [
     its.module == BlockchainModule and its.version == "v2" and
       rulesOf(its.inVersion("blockchain_module:v1")) ==
       rulesOf(line.replace(":v2", ":v1")) and
-      rulesOf(its.inVersion("blockchain_module")).len == 3,
+      rulesOf(its.inVersion("blockchain_module")).len == 4,
     "another version of " & line,
   )
 let withPermission = rulesOf(

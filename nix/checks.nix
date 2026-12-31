@@ -103,6 +103,19 @@ in
         set -euo pipefail
         eval "$(grep '^export LCN_NODE_' "${lcn-node}/bin/lcn-node")"
         "${lcn-node.policy-check}/bin/policy-check" 2>&1 | tee "$out"
+        # A policy-classes.json of another format is refused, not read as if it were this one.
+        cp -r "$LCN_NODE_BLOCKCHAIN_MODULE" "$TMPDIR/other" && chmod -R u+w "$TMPDIR/other"
+        classes="$TMPDIR/other/share/logos-blockchain-module/policy-classes.json"
+        for format in v1 v3; do
+          sed -i "s/policy-classes\.v[0-9]*/policy-classes.$format/" "$classes"
+          if LCN_NODE_BLOCKCHAIN_MODULE="$TMPDIR/other" "${lcn-node.policy-check}/bin/policy-check" >"$TMPDIR/other.log" 2>&1 ||
+            ! grep -q "the format is not logos-core-nim.policy-classes.v2" "$TMPDIR/other.log"; then
+            cat "$TMPDIR/other.log"
+            echo "a policy-classes.json of format $format is not refused"
+            exit 1
+          fi
+        done
+        echo "ok: policy-classes.json of another format is refused" | tee -a "$out"
       '';
 
   # config/own-changes without a node, on macOS too: its rights are the system's.
