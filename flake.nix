@@ -12,6 +12,12 @@
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
+    # Core's guide for a standalone app, for the checks in guide/. Only the text is read from it: logosd's lock holds a
+    # core from before the guide, and nothing here is built from this one. It can go when logosd's lock has the guide.
+    logos-core-guide = {
+      url = "github:logos-co/logos-core-nim/030af9179a69eb003049536bdc3e6a0c503600ef";
+      flake = false;
+    };
     logosd-nim = {
       url = "github:logos-co/logosd-nim/81364561e3e7f023eb200518719ea834b370c185";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
@@ -119,6 +125,7 @@
       logos-sdk-common,
       logos-sdk-nim,
       logos-core-nim,
+      logos-core-guide,
       logosd-nim,
       logos-sdk-rust,
       logos-sdk-cpp,
@@ -308,6 +315,22 @@
             cppModule = logos-sdk-cpp.packages.${system}.c6-template-module;
             logosSdkCpp = logos-sdk-cpp.packages.${system}.logos-sdk-cpp;
             greeterContract = "${logos-sdk-cpp}/template/contracts/greeter_module.cddl";
+          };
+        }
+        # `guide-examples` and `guide-rows`
+        // import ./guide {
+          inherit system;
+          inputs = {
+            inherit
+              nixpkgs
+              logos-sdk-common
+              logos-sdk-nim
+              logos-core-nim
+              logos-core-guide
+              logosd-nim
+              logos-sdk-rust
+              logos-sdk-cpp
+              ;
           };
         }
       );

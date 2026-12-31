@@ -380,6 +380,23 @@
         "type": "github"
       }
     },
+    "logos-core-guide": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798720729,
+        "narHash": "sha256-QfHNO76dwrL9zBorv2UZ5+tLzeC7WFvowts+fHKc79c=",
+        "owner": "logos-co",
+        "repo": "logos-core-nim",
+        "rev": "030af9179a69eb003049536bdc3e6a0c503600ef",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-core-nim",
+        "rev": "030af9179a69eb003049536bdc3e6a0c503600ef",
+        "type": "github"
+      }
+    },
     "logos-core-nim": {
       "inputs": {
         "logos-sdk-common": [
@@ -1467,6 +1484,7 @@
       "inputs": {
         "logos-blockchain": "logos-blockchain",
         "logos-chat": "logos-chat",
+        "logos-core-guide": "logos-core-guide",
         "logos-core-nim": "logos-core-nim",
         "logos-delivery": "logos-delivery",
         "logos-lez-core": "logos-lez-core",

@@ -220,3 +220,21 @@ nix build .#checks.x86_64-linux.static-table --no-update-lock-file
 > **Hardware note:** On `x86_64-linux`, `blockchain_module` requires a CPU with the `adx` instruction set (`G116`).
 
 > **Mobile demo apps:** The Android APK, iOS Swift app, and desktop remote-node companions have moved to [`logos-co/logos-core-mobile-demo`](https://github.com/logos-co/logos-core-mobile-demo).
+
+### The guide for a standalone app
+
+Two checks build a project out of the code blocks of
+[`docs/STANDALONE-APP.md`](https://github.com/logos-co/logos-core-nim/blob/master/docs/STANDALONE-APP.md) at the revision
+of the input `logos-core-guide`, so nobody keeps a copy of it. The guide's own `flake.nix` is evaluated for them too, with this
+flake's inputs in place of the default branches that it names. They need none of the node's modules.
+
+```bash
+# Both examples as the guide has them, against what it says they print, and the rules that the guide writes by hand against
+# those that `lcn-app-config` writes
+nix build .#checks.x86_64-linux.guide-examples --no-update-lock-file
+
+# The class that the C++ SDK generates for an app (its host bridge), against the real Runtime and Capability Authority:
+# permissions, a provider that comes late, stands still, dies or is in another Runtime, a call that the app gives up, and
+# the app's end during a call
+nix build .#checks.x86_64-linux.guide-rows --no-update-lock-file
+```

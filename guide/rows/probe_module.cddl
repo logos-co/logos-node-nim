@@ -1,0 +1,27 @@
+; The provider of the rows: it can hold a call, and it says in which process it runs.
+; -- metadata --
+_module = "probe_module"
+
+; Returns after `ms`. With `heed` it also returns when its caller has given up.
+probe.hold_request = {
+  ms: uint32,
+  heed: bool,
+}
+
+probe.hold_response = {
+  ms: uint32,
+}
+
+; Publishes one event, whose `total` is the answer's.
+probe.bump_request = {
+  by: uint32,
+}
+
+probe.bump_response = {
+  total: uint64,
+  pid: uint32,
+}
+
+probe.bumped_event = {
+  total: uint64,
+}
