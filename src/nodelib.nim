@@ -383,6 +383,13 @@ proc blockchainClasses*(classesPath, metricsSourceCddl: string): seq[ClassedCont
       die(classesPath & ": a class's \"methods\" or \"events\" is not an array")
   let contracts = blockchainContracts(parentDir(classesPath)).valueOr:
     die(error)
+  # With one there the CLI would have a way past a person's deny on v3 (G1453).
+  for e in doc["classes"].items:
+    if e["contract"].getStr == contracts[0].name:
+      die(
+        classesPath & ": the class " & e["class"].getStr & " stands on " &
+          contracts[0].name & ", the main contract, which has none"
+      )
   let documents = metricsSourceCddl & contracts.filterIt(it.public).mapIt(it.path)
   var found: seq[string]
   for its in contracts:

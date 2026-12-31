@@ -56,7 +56,7 @@ The module's main contract is v4, which adds two interfaces for callers whom the
 
 So a call on `blockchain_module` has to name v3, v2 or v1. `lcn-node ctl call` and `lcn-node ctl subscribe` ask for v3 where you give no `--contract`, and say so on stderr. `logosctl` itself, without `lcn-node ctl`, needs `--contract` with the root (`blockchain_v3_root` in `<data-dir>/lcn-node.json`), and answers `NOT_AUTHORISED` without it.
 
-**Subscribe on v3.** `blockchain` publishes its events on v4 and v3 alone, so a subscription with the root of v2 or v1 opens and stays silent.
+**Subscribe on v3.** `blockchain` publishes its events on v4 and v3 alone, so a subscription with the root of v2 or v1 opens and stays silent. So does one on `blockchain_public_read`, if a rule of yours allows it.
 
 ### Your own changes to the configuration
 
@@ -70,7 +70,7 @@ daemon config module-config blockchain --set log.level=warn
 ```
 
 - **Names are the ones you see.** `storage` means the present instance, also when an upgrade has made it `storage_g2`; so does every name that it had. `--contract storage_module` is the contract of this build. Leave out the contract's files, `--file` and hex roots.
-- **A deny rule on `blockchain_module` holds for every version of its contract** (v4, v3, v2, v1). `--contract blockchain_module:v2` is that one alone. An allow rule is for the current version. When an upgrade brings another current version, `upgrade` names the allow rules that move to it. **The current version is v4 now, and it was v3:** an allow rule with `--contract blockchain_module` is for v4 alone from this build on, and a module that asks for v3 is refused. Write `--contract blockchain_module:v3` to keep it.
+- **A deny rule on `blockchain_module` holds for every version of its contract** (v4, v3, v2, v1). `--contract blockchain_module:v2` is that one alone. An allow rule is for the current version. When an upgrade brings another current version, `upgrade` names the allow rules that move to it, and beside each the deny rules for the version before alone, which might no longer limit it. **The current version is v4 now, and it was v3:** an allow rule with `--contract blockchain_module` is for v4 alone from this build on, and a module that asks for v3 is refused. Write `--contract blockchain_module:v3` to keep it.
 - **An interface needs a rule of its own**, as above. A deny rule on `blockchain_module` leaves `lcn.metrics_source` open, and the start says so. It leaves `blockchain_public_read` and `blockchain_public_send` open too, where nobody has a right as long as no rule of yours gives one.
 - **A line that names what this build does not have stops the start** before anything is set, and so does a value that the module's schema refuses. All such lines are named at once. Put `#` before a line to start without it. `upgrade` checks the file before it stops the node.
 - **`lcn-node changes` checks the file without a start,** also while the node runs, and says what each line gives. Its exit status is 1 when a line is at fault. While the node starts or stops it refuses: run it again then.

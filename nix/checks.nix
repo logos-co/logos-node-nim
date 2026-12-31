@@ -106,16 +106,22 @@ in
         # A policy-classes.json of another format is refused, not read as if it were this one.
         cp -r "$LCN_NODE_BLOCKCHAIN_MODULE" "$TMPDIR/other" && chmod -R u+w "$TMPDIR/other"
         classes="$TMPDIR/other/share/logos-blockchain-module/policy-classes.json"
-        for format in v1 v3; do
-          sed -i "s/policy-classes\.v[0-9]*/policy-classes.$format/" "$classes"
+        refused() { # WHAT MESSAGE
           if LCN_NODE_BLOCKCHAIN_MODULE="$TMPDIR/other" "${lcn-node.policy-check}/bin/policy-check" >"$TMPDIR/other.log" 2>&1 ||
-            ! grep -q "the format is not logos-core-nim.policy-classes.v2" "$TMPDIR/other.log"; then
+            ! grep -qF "$2" "$TMPDIR/other.log"; then
             cat "$TMPDIR/other.log"
-            echo "a policy-classes.json of format $format is not refused"
+            echo "a policy-classes.json with $1 is not refused"
             exit 1
           fi
+        }
+        for format in v1 v3; do
+          sed -i "s/policy-classes\.v[0-9]*/policy-classes.$format/" "$classes"
+          refused "format $format" "the format is not logos-core-nim.policy-classes.v2"
         done
-        echo "ok: policy-classes.json of another format is refused" | tee -a "$out"
+        # Nor is one that gives the operator's CLI something on the main contract.
+        sed -i 's/policy-classes\.v[0-9]*/policy-classes.v2/; s/"contract": "v3"/"contract": "v4"/' "$classes"
+        refused "a class on v4" "the class chain-read stands on v4, the main contract, which has none"
+        echo "ok: policy-classes.json of another format, or with a class on v4, is refused" | tee -a "$out"
       '';
 
   # config/own-changes without a node, on macOS too: its rights are the system's.

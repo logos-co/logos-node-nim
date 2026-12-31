@@ -159,6 +159,8 @@ type
     notes*: seq[string]
     unchecked*: seq[string] ## what nobody on this node can check
     current*: string ## the module whose current contract an allow or an issue rule means
+    only*: string
+      ## the one version that a deny is for, by name, of a contract that has others
     keys*: seq[string] ## the keys that a setting changes
     named*: seq[Named] ## the packages, their modules and the contracts that it names
     kept*: seq[byte] ## the rule of a `KeptRule` line, as it stands in a policy
@@ -273,7 +275,7 @@ proc hexBytes(s: string): seq[byte] =
   for i in countup(0, s.high - 1, 2):
     result.add(byte(fromHex[int](s[i .. i + 1])))
 
-proc versions(names: NodeNames, module: string): seq[ModuleContract] =
+proc versions*(names: NodeNames, module: string): seq[ModuleContract] =
   names.contracts.filterIt(it.name == module)
 
 proc contractsFor(
@@ -751,6 +753,7 @@ proc rule(names: NodeNames, line: Line, m: var Meaning) =
     # A rule for each version is written here, also for a method that one lacks.
     flags.excl("include-extends")
     if exact and earlier.len > 1:
+      m.only = its[0].called
       let open = earlier.filterIt(it.version != its[0].version)
       m.notes.add(
         "only " & its[0].called & ": " & open.mapIt(it.version).listed & " stay open"
@@ -1270,6 +1273,57 @@ proc movedTo*(m: Meaning, before, now: NodeNames): Opt[string] =
         ", which this build does not have"
     )
   )
+
+func apart(a, b: seq[string]): bool =
+  a.len > 0 and b.len > 0 and not a.anyIt(it in b)
+
+func mayMeet(a, b: Asked): bool =
+  ## Whether both can be about the same thing for the same subject; false only where it
+  ## is certain that they are not. A method may stand with its namespace or without.
+  func short(xs: seq[string]): seq[string] =
+    xs.mapIt(it.substr(it.rfind('.') + 1))
+  if apart(a.actions, b.actions) or apart(a.methods.short, b.methods.short):
+    false
+  elif a.everyone or b.everyone:
+    true
+  elif a.instances.len > 0 and b.instances.len > 0:
+    a.instances.anyIt(it in b.instances)
+  elif a.instances.len + b.instances.len == 0 and a.modules.len > 0 and b.modules.len > 0:
+    a.modules.anyIt(it in b.modules)
+  else:
+    true
+
+proc leftBy*(deny, allow: Meaning, before, now: NodeNames): bool =
+  ## Whether `deny` is for the one version alone that `allow` moves away from, so that
+  ## what it refused may be open on the version that the allow is for now. An issue rule
+  ## gives to others than its subject: beside one each such deny counts.
+  if deny.only.len == 0 or allow.movedTo(before, now).isNone or
+      allow.kind != "issue" and not deny.asked.mayMeet(allow.asked) or
+      deny.only == now.versions(allow.current)[0].called:
+    return false
+  let old = before.versions(allow.current)
+  if old.len == 0 or allow.current in before.unread:
+    deny.only.startsWith(allow.current & ":")
+  else:
+    deny.only == old[0].called
+
+proc repeatedIn*(
+    deny: Meaning, denies: openArray[Meaning], allow: Meaning, now: NodeNames
+): bool =
+  ## Whether one of `denies` refuses what `deny` does on the version that `allow` is for
+  ## now: the same line for that version, or without one. Asked of what `logosctl` gets,
+  ## which has all that the line says; what is written differently counts as another.
+  let its = now.versions(allow.current)
+  let old = its.filterIt(it.called == deny.only)
+  if old.len == 0 or deny.commands.len != 1:
+    return false
+  func rest(command, contract: seq[string]): seq[string] =
+    command.filterIt(it notin contract)
+  let wanted = deny.commands[0].rest(old[0].args)
+  for other in denies:
+    for command in other.commands:
+      if its[0].args.allIt(it in command) and command.rest(its[0].args) == wanted:
+        return true
 
 # From a rule to a line -------------------------------------------------------------------
 

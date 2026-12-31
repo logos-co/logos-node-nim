@@ -326,8 +326,10 @@ want(
 
 # Rules written for a build whose blockchain_module had v3 ---------------------------------
 
-proc cliMayCall(own: seq[CborValue], contract, `method`: seq[byte]): bool =
-  ## Whether the node's rules, with `own` beside them, let `lcn_call` call `method`: asked
+proc mayCall(
+    instance, module: string, own: seq[CborValue], contract, `method`: seq[byte]
+): bool =
+  ## Whether the node's rules, with `own` beside them, let `instance` call `method`: asked
   ## of the Capability Authority's own code, where a deny that matches is final.
   let dc = decode(LcnDaemonConfig, cfg.bytes).expect("the configuration")
   var rules = dc.policy.arm_Capability_authority.rules
@@ -339,8 +341,8 @@ proc cliMayCall(own: seq[CborValue], contract, `method`: seq[byte]): bool =
     )
     .expect("the policy")
   let facts = newSharedFacts("check-runtime")
-  let cli = InstanceFacts(module: "logos_cli")
-  facts.putInstance(CliInstance, cli).expect(CliInstance)
+  let subject = InstanceFacts(module: module)
+  facts.putInstance(instance, subject).expect(instance)
   facts.putInstance(BlockchainInstance, InstanceFacts(module: BlockchainModule)).expect(
     BlockchainInstance
   )
@@ -356,11 +358,14 @@ proc cliMayCall(own: seq[CborValue], contract, `method`: seq[byte]): bool =
     )
   )
   for rule in policy.rules:
-    if rule.kind in {rkAllow, rkDeny} and rule.subject.matches(snapshot(CliInstance, cli)):
+    if rule.kind in {rkAllow, rkDeny} and rule.subject.matches(snapshot(instance, subject)):
       if rule.kind == rkDeny and rule.deny.containsAny(asked, view, deny = true):
         return false
       if rule.kind == rkAllow and rule.allow.containsAny(asked, view):
         result = true
+
+proc cliMayCall(own: seq[CborValue], contract, `method`: seq[byte]): bool =
+  mayCall(CliInstance, "logos_cli", own, contract, `method`)
 
 block:
   let versions = names.contracts.filterIt(it.name == BlockchainModule)
@@ -414,7 +419,109 @@ block:
         cliMayCall(@[], its.get.names.root, its.get.names.methods[name]),
         "the CLI may not call " & name,
       )
+  # An own allow moves to v4, away from a deny for v3 alone. That one is named with it.
+  const DenyStorage = "policy add-rule --kind deny --subject-instance storage --action call "
+  let whole = Allow & "--contract blockchain_module"
+  let own = names.instances.filterIt(it.base == StorageInstance)[0].present
+  proc open(deny: string, side: NodeNames): string =
+    versions
+    .filterIt(
+      mayCall(
+        own,
+        StorageModule,
+        rulesOf(whole, side) & rulesOf(deny, side),
+        it.names.root,
+        it.names.methods["node_info"],
+      )
+    )
+    .mapIt(it.version)
+    .join(" ")
+  for (deny, then, now, named) in [
+    (DenyStorage & "--contract blockchain_module --method node_info", "", "", false),
+    (DenyStorage & "--contract blockchain_module:v3 --method node_info", "", "v4", true),
+    (DenyStorage & "--contract blockchain_module:v3", "", "v4", true),
+    (DenyStorage & "--contract blockchain_module:v3 --method balance", "v3", "v4", true),
+    (DenyStorage & "--contract blockchain_module:v2 --method node_info", "v3", "v4", false),
+    (Deny & "--contract blockchain_module:v3 --method node_info", "v3", "v4", false),
+    ("policy add-rule --kind deny --subject-any --action call --contract " &
+      "blockchain_module:v3 --method node_info", "", "v4", true),
+  ]:
+    want(open(deny, before) == then, deny & ": open before on " & open(deny, before))
+    want(open(deny, names) == now, deny & ": open now on " & open(deny, names))
+    let its = meaningOf(deny, names)
+    want(
+      its.leftBy(meaningOf(whole, names), before, names) == named,
+      deny & (if named: " is not named" else: " is named"),
+    )
+    want(not its.leftBy(meaningOf(whole, names), names, names), deny & ": nothing moved")
+  for (deny, named) in {
+    "--method balance": false, "--method blockchain.node_info": true, "": true
+  }:
+    want(
+      meaningOf(DenyStorage & "--contract blockchain_module:v3 " & deny, names).leftBy(
+        allow, before, names
+      ) == named,
+      "beside an allow for node_info, a deny with " & deny,
+    )
+  # The two ways out that the message names, as a person copies them into the line.
+  let current = names.versions(BlockchainModule)[0].called
+  want(current == "blockchain_module:v4", "the message names " & current)
+  for contract in [current, BlockchainModule]:
+    let line = DenyStorage & "--contract " & contract & " --method node_info"
+    let its = meaningOf(line, names)
+    want(its.wrong.len == 0, line & " is refused: " & $its.wrong.mapIt(it.text))
+    want(open(line, names) == "", line & " leaves it open on " & open(line, names))
+    want(not its.leftBy(meaningOf(whole, names), before, names), line & " is named")
+  # Once such a line is there, the one for v3 is not named any more.
+  const DenyEvent =
+    "policy add-rule --kind deny --subject-instance storage --action subscribe-event "
+  for (deny, other, repeats) in [
+    ("v3 --method node_info", ":v4 --method node_info", true),
+    ("v3 --method node_info", " --method node_info", true),
+    ("v3 --method node_info", ":v3 --method node_info", false),
+    ("v3 --method node_info", ":v2 --method node_info", false),
+    ("v3 --method node_info", ":v4 --method time_info", false),
+    ("v3 --method node_info", ":v4 --method node_info --provider-instance blockchain", false),
+    ("v3 --event chain_progress", ":v4 --event chain_progress", true),
+    ("v3 --event chain_progress", ":v4 --event new_block", false),
+  ]:
+    let start = if "--event" in deny: DenyEvent else: DenyStorage
+    let its = [deny, other].mapIt(
+      meaningOf(
+        start & "--contract blockchain_module" & (if it == deny: ":" else: "") & it, names
+      )
+    )
+    for x in its:
+      want(x.wrong.len == 0, deny & " and " & other & ": " & $x.wrong.mapIt(it.text))
+    want(
+      its[0].repeatedIn(its, meaningOf(whole, names), names) == repeats,
+      "a deny for " & deny & " beside one for blockchain_module" & other,
+    )
+  # An issue rule gives to others than its subject, so each such deny is named with it.
+  let issue = meaningOf(
+    "policy add-rule --kind issue --subject-instance lcn_call --recipient-instance " &
+      "storage --ttl 10m --action call --contract blockchain_module",
+    names,
+  )
+  want(issue.wrong.len == 0, "the issue line: " & $issue.wrong.mapIt(it.text))
+  for (version, named) in {"v3": true, "v2": false, "v4": false}:
+    want(
+      meaningOf(DenyStorage & "--contract blockchain_module:" & version, names).leftBy(
+        issue, before, names
+      ) == named,
+      "beside an issue rule, a deny for " & version,
+    )
+  # A deny has its one version by name: this file takes no root and no whole rule.
+  let v3 = contracts.filterIt(it.called == "blockchain_module:v3")[0].names.root
+  for line in [DenyStorage & "--contract " & hexOf(v3), KeptRule & " a0"]:
+    want(meaningOf(line, names).wrong.len > 0, line & " has a place in the file")
   let kept = Allow & "--contract blockchain_module:v3 --method node_info"
+  want(
+    not meaningOf(DenyStorage & "--contract blockchain_module:v3", names).leftBy(
+      meaningOf(kept, names), before, names
+    ),
+    "a deny beside an allow that stays is named",
+  )
   want(rulesOf(kept, before) == rulesOf(kept), "an allow for v3 is another rule now")
 
 # What hides from lcn-node that the node is ready ------------------------------------------

@@ -3333,9 +3333,24 @@ proc movedAllows(n: Node, own: Own, p: UpgradePlan): seq[string] =
   for i, m in own.meanings:
     let moved = m.movedTo(before, names)
     if moved.isSome:
-      result.add(
+      var text =
         "line " & $own.lines[i].number & ": " & moved.get & "\n    " & own.lines[i].text
-      )
+      # Those of the file, and those that were set on the running node.
+      let denies = own.meanings & own.takenMeanings
+      for j, deny in denies:
+        if deny.leftBy(m, before, names) and not deny.repeatedIn(denies, m, names):
+          text.add(
+            "\n    A deny for " & deny.only & " alone might no longer limit what it " &
+              "allows. To keep the limit, add such a line for " &
+              names.versions(m.current)[0].called &
+              ", or one without a version, which is for all of them:\n      " & (
+              if j < own.meanings.len:
+                "line " & $own.lines[j].number & ": " & own.lines[j].text
+              else:
+                own.taken[j - own.meanings.len]
+            )
+          )
+      result.add(text)
 
 proc sayGrants(n: Node, p: UpgradePlan) =
   ## [IMPL-DECISION G1426] The grants that somebody issued to an instance which gets a
